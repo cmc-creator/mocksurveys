@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
   ArrowDownRight,
@@ -37,7 +37,9 @@ import type {
   CorrectiveAction,
   CrosswalkEntry,
   CrosswalkReviewStatus,
+  ReadinessDomain,
   ReadinessEvent,
+  ReadinessPlanTask,
   Survey,
   SurveyStatus,
   SurveyChecklistItem,
@@ -111,6 +113,7 @@ function App() {
   const [crosswalk, setCrosswalk] = useState<CrosswalkEntry[]>([]);
   const [checklistItems, setChecklistItems] = useState<SurveyChecklistItem[]>([]);
   const [tracerSteps, setTracerSteps] = useState<TracerStep[]>([]);
+  const [calendarTasks, setCalendarTasks] = useState<ReadinessPlanTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
@@ -167,6 +170,7 @@ function App() {
         setCrosswalk(snapshot.crosswalk);
         setChecklistItems(snapshot.checklistItems);
         setTracerSteps(snapshot.tracerSteps);
+        setCalendarTasks(snapshot.calendarTasks);
       })
       .catch((cause: unknown) => {
         if (active) {
@@ -205,8 +209,15 @@ function App() {
         date: entry.nextReviewDate,
         kind: "Review" as const,
       }] : []),
+      ...calendarTasks.map((task) => ({
+        id: `calendar-task-${task.id}`,
+        title: task.title,
+        department: task.department,
+        date: task.date,
+        kind: "Readiness task" as const,
+      })),
     ],
-    [crosswalk, surveys, tracers],
+    [calendarTasks, crosswalk, surveys, tracers],
   );
 
   const pageTitle =
@@ -224,7 +235,22 @@ function App() {
     setCrosswalk(snapshot.crosswalk);
     setChecklistItems(snapshot.checklistItems);
     setTracerSteps(snapshot.tracerSteps);
+    setCalendarTasks(snapshot.calendarTasks);
   }
+
+  const ensureQuarterlyPlan = useCallback(async (year: number) => {
+    setOperationError(null);
+    try {
+      const tasks = await api.ensureQuarterlyPlan(year);
+      setCalendarTasks((current) => {
+        const byId = new Map(current.map((task) => [task.id, task]));
+        tasks.forEach((task) => byId.set(task.id, task));
+        return [...byId.values()];
+      });
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not create the quarterly plan.");
+    }
+  }, [api]);
 
   function exportBackup() {
     setOperationError(null);
@@ -405,6 +431,41 @@ function App() {
       setTracers(snapshot.tracers);
     } catch (cause) {
       setOperationError(cause instanceof Error ? cause.message : "Could not remove the tracer observation.");
+    }
+  }
+
+  async function createCalendarTask(input: Omit<ReadinessPlanTask, "id" | "isCustom">): Promise<boolean> {
+    setOperationError(null);
+    try {
+      const task = await api.createCalendarTask(input);
+      setCalendarTasks((current) => [...current, task]);
+      return true;
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not add the readiness activity.");
+      return false;
+    }
+  }
+
+  async function updateCalendarTask(
+    id: string,
+    updates: Partial<Pick<ReadinessPlanTask, "title" | "department" | "domain" | "date" | "status" | "owner" | "sourceReference" | "notes">>,
+  ) {
+    setOperationError(null);
+    try {
+      const task = await api.updateCalendarTask(id, updates);
+      setCalendarTasks((current) => current.map((item) => item.id === id ? task : item));
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not update the readiness activity.");
+    }
+  }
+
+  async function deleteCalendarTask(id: string) {
+    setOperationError(null);
+    try {
+      await api.deleteCalendarTask(id);
+      setCalendarTasks((current) => current.filter((task) => task.id !== id));
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not remove the readiness activity.");
     }
   }
 
@@ -635,7 +696,16 @@ function App() {
                   onUpdate={updateAction}
                 />
               )}
-              {page === "calendar" && <CalendarPage events={events} />}
+              {page === "calendar" && (
+                <CalendarPage
+                  events={events}
+                  tasks={calendarTasks}
+                  onEnsurePlan={ensureQuarterlyPlan}
+                  onCreateTask={createCalendarTask}
+                  onUpdateTask={updateCalendarTask}
+                  onDeleteTask={deleteCalendarTask}
+                />
+              )}
               {page === "psychiatry" && (
                 <PsychiatryPage
                   crosswalk={crosswalk}
@@ -1419,35 +1489,221 @@ function isCrosswalkReviewStatus(value: string): value is CrosswalkReviewStatus 
   return value === "Source needed" || value === "In review" || value === "Current";
 }
 
-function CalendarPage({ events }: { events: ReadinessEvent[] }) {
-  const sortedEvents = [...events].sort((a, b) => a.date.localeCompare(b.date));
-  const currentDate = new Date();
-  const monthLabel = currentDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-  const thisMonthCount = events.filter((event) => {
-    const date = new Date(`${event.date}T12:00:00`);
-    return date.getFullYear() === currentDate.getFullYear() && date.getMonth() === currentDate.getMonth();
-  }).length;
+function CalendarPage({
+  events,
+  tasks,
+  onEnsurePlan,
+  onCreateTask,
+  onUpdateTask,
+  onDeleteTask,
+}: {
+  events: ReadinessEvent[];
+  tasks: ReadinessPlanTask[];
+  onEnsurePlan: (year: number) => Promise<void>;
+  onCreateTask: (input: Omit<ReadinessPlanTask, "id" | "isCustom">) => Promise<boolean>;
+  onUpdateTask: (
+    id: string,
+    updates: Partial<Pick<ReadinessPlanTask, "title" | "department" | "domain" | "date" | "status" | "owner" | "sourceReference" | "notes">>,
+  ) => Promise<void>;
+  onDeleteTask: (id: string) => Promise<void>;
+}) {
+  const currentYear = new Date().getFullYear();
+  const defaultYear = new Date().getMonth() >= 9 ? currentYear + 1 : currentYear;
+  const [selectedYear, setSelectedYear] = useState(defaultYear);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [addActivityOpen, setAddActivityOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newDepartment, setNewDepartment] = useState("Hospital-wide");
+  const [newDomain, setNewDomain] = useState<ReadinessDomain>("Other / local priority");
+  const [newDate, setNewDate] = useState(`${defaultYear}-01-15`);
+
+  useEffect(() => {
+    let active = true;
+    setPlanLoading(true);
+    void onEnsurePlan(selectedYear).finally(() => {
+      if (active) setPlanLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [onEnsurePlan, selectedYear]);
+
+  useEffect(() => {
+    setNewDate(`${selectedYear}-01-15`);
+  }, [selectedYear]);
+
+  const yearTasks = tasks
+    .filter((task) => task.date.startsWith(`${selectedYear}-`))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const otherEvents = events
+    .filter((event) => event.kind !== "Readiness task" && event.date.startsWith(`${selectedYear}-`))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const completeCount = yearTasks.filter((task) => task.status === "Complete" || task.status === "Not applicable").length;
+  const quarterNames = ["January–March", "April–June", "July–September", "October–December"];
+  const availableYears = Array.from({ length: 5 }, (_, index) => currentYear - 1 + index);
+
+  async function submitActivity(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = newTitle.trim();
+    if (!title || !newDate) return;
+    const created = await onCreateTask({
+      title,
+      department: newDepartment.trim() || "Hospital-wide",
+      domain: newDomain,
+      date: newDate,
+      status: "Not started",
+      owner: "",
+      sourceReference: "",
+      notes: "",
+    });
+    if (!created) return;
+    setNewTitle("");
+    setAddActivityOpen(false);
+  }
+
   return (
     <>
-      <PageHeading eyebrow="YEAR-ROUND READINESS" title="Readiness calendar" description="Coordinate mock surveys, tracers, and content reviews across the year." />
-      <div className="calendar-layout">
-        <div className="panel calendar-list-panel">
-          <div className="panel-heading"><div><h2>{monthLabel}</h2><p>{events.length} scheduled readiness activities</p></div><button className="button-secondary" type="button"><CalendarDays size={16} /> Month <ChevronDown size={14} /></button></div>
-          {sortedEvents.map((event) => (
+      <PageHeading
+        eyebrow="YEAR-ROUND READINESS"
+        title="Readiness calendar"
+        description="A scheduled, editable hospital readiness cadence for inpatient psychiatry, outpatient, and hospital-wide operations."
+        action={{ label: addActivityOpen ? "Close form" : "Add activity", onClick: () => setAddActivityOpen((open) => !open) }}
+      />
+      <div className="calendar-plan-note" role="note">
+        <TriangleAlert size={16} />
+        <p><strong>Starter planning template.</strong> These suggested activities are not a complete list of legal requirements or a statement of required frequencies. Confirm scope, citations, and timing against current CMS/TJC sources, applicable law, and facility policy.</p>
+      </div>
+      <div className="calendar-year-toolbar">
+        <div><span className="eyebrow">PLAN YEAR</span><strong>{selectedYear} quarterly readiness plan</strong></div>
+        <label>
+          <span className="sr-only">Select calendar year</span>
+          <select value={selectedYear} onChange={(event) => setSelectedYear(Number(event.target.value))}>
+            {availableYears.map((year) => <option key={year} value={year}>{year}</option>)}
+          </select>
+        </label>
+        <div className="calendar-year-progress">{completeCount} of {yearTasks.length} activities complete or not applicable</div>
+      </div>
+      {addActivityOpen && (
+        <form className="panel calendar-add-form" onSubmit={(event) => void submitActivity(event)}>
+          <div className="panel-heading"><div><h2>Add a readiness activity</h2><p>This activity is stored only in this browser.</p></div></div>
+          <div className="calendar-add-fields">
+            <label>Activity<input required maxLength={240} value={newTitle} onChange={(event) => setNewTitle(event.target.value)} placeholder="e.g. Review a high-risk process" /></label>
+            <label>Due date<input required type="date" value={newDate} onChange={(event) => setNewDate(event.target.value)} /></label>
+            <label>Readiness domain<select value={newDomain} onChange={(event) => setNewDomain(event.target.value as ReadinessDomain)}>{readinessDomains.map((domain) => <option key={domain} value={domain}>{domain}</option>)}<option value="Other / local priority">Other / local priority</option></select></label>
+            <label>Department<input maxLength={120} value={newDepartment} onChange={(event) => setNewDepartment(event.target.value)} /></label>
+          </div>
+          <button className="button-primary" type="submit"><Plus size={16} />Save activity</button>
+        </form>
+      )}
+      <div className="calendar-quarter-grid">
+        {quarterNames.map((name, index) => {
+          const quarter = index + 1;
+          const quarterTasks = yearTasks.filter((task) => {
+            const month = Number(task.date.slice(5, 7));
+            return Math.ceil(month / 3) === quarter;
+          });
+          const quarterDone = quarterTasks.filter((task) => task.status === "Complete" || task.status === "Not applicable").length;
+          return (
+            <section className="panel calendar-quarter" key={quarter}>
+              <div className="calendar-quarter-heading">
+                <div><span className="eyebrow">QUARTER {quarter}</span><h2>{name}</h2></div>
+                <span>{quarterDone}/{quarterTasks.length} done</span>
+              </div>
+              {planLoading && quarterTasks.length === 0
+                ? <p className="calendar-empty">Loading the starter plan…</p>
+                : quarterTasks.length === 0
+                  ? <p className="calendar-empty">No activities are scheduled for this quarter yet.</p>
+                  : quarterTasks.map((task) => (
+                    <CalendarTaskCard
+                      key={task.id}
+                      task={task}
+                      onUpdate={onUpdateTask}
+                      onDelete={onDeleteTask}
+                    />
+                  ))}
+            </section>
+          );
+        })}
+      </div>
+      <section className="panel calendar-other-events">
+        <div className="panel-heading"><div><h2>Other scheduled activities</h2><p>Surveys, tracers, and crosswalk reviews already on your calendar for {selectedYear}.</p></div><span className="calendar-count">{otherEvents.length}</span></div>
+        {otherEvents.length === 0
+          ? <p className="calendar-empty">No surveys, tracers, or crosswalk review dates are scheduled for this year.</p>
+          : otherEvents.map((event) => (
             <div className="calendar-event" key={event.id}>
               <div className="calendar-date"><strong>{dateLabel(event.date).split(" ")[1]}</strong><span>{dateLabel(event.date).split(" ")[0]}</span></div>
               <span className={`event-type ${event.kind.toLowerCase().replace(" ", "-")}`} />
               <div className="event-info"><strong>{event.title}</strong><span>{event.kind} · {event.department}</span></div>
-              <button type="button" aria-label={`Open ${event.title}`}><ArrowRight size={16} /></button>
             </div>
           ))}
-        </div>
-        <aside className="calendar-side">
-          <div className="panel month-card"><span className="eyebrow">THIS MONTH</span><strong>{monthLabel}</strong><div className="month-number">{thisMonthCount} <span>activities</span></div><p>Keep a steady cadence of reviews between survey cycles.</p></div>
-          <div className="panel calendar-tip"><div className="tip-icon"><Users size={18} /></div><strong>Spread the work</strong><p>Assign activities across departments to maintain year-round engagement.</p></div>
-        </aside>
-      </div>
+      </section>
     </>
+  );
+}
+
+function CalendarTaskCard({
+  task,
+  onUpdate,
+  onDelete,
+}: {
+  task: ReadinessPlanTask;
+  onUpdate: (
+    id: string,
+    updates: Partial<Pick<ReadinessPlanTask, "title" | "department" | "domain" | "date" | "status" | "owner" | "sourceReference" | "notes">>,
+  ) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+}) {
+  const [title, setTitle] = useState(task.title);
+  const [department, setDepartment] = useState(task.department);
+  const [date, setDate] = useState(task.date);
+  const [owner, setOwner] = useState(task.owner);
+  const [sourceReference, setSourceReference] = useState(task.sourceReference);
+  const [notes, setNotes] = useState(task.notes);
+
+  useEffect(() => {
+    setTitle(task.title);
+    setDepartment(task.department);
+    setDate(task.date);
+    setOwner(task.owner);
+    setSourceReference(task.sourceReference);
+    setNotes(task.notes);
+  }, [task]);
+
+  function saveField<K extends "title" | "department" | "date" | "owner" | "sourceReference" | "notes">(
+    field: K,
+    value: ReadinessPlanTask[K],
+  ) {
+    if (value !== task[field]) void onUpdate(task.id, { [field]: value });
+  }
+
+  return (
+    <article className={`calendar-task-card${task.status === "Complete" ? " is-complete" : ""}`}>
+      <div className="calendar-task-topline">
+        <time dateTime={task.date}>{dateLabel(task.date)}</time>
+        <span className={`calendar-task-status ${task.status.toLowerCase().replaceAll(" ", "-")}`}>{task.status}</span>
+      </div>
+      <strong className="calendar-task-title">{task.title}</strong>
+      <span className="calendar-task-meta">{task.domain} · {task.department}</span>
+      <div className="calendar-task-controls">
+        <label>Due date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} onBlur={() => date && saveField("date", date)} /></label>
+        <label>Status
+          <select value={task.status} onChange={(event) => void onUpdate(task.id, { status: event.target.value as ReadinessPlanTask["status"] })}>
+            {["Not started", "In progress", "Needs follow-up", "Complete", "Not applicable"].map((status) => <option key={status} value={status}>{status}</option>)}
+          </select>
+        </label>
+      </div>
+      <details className="calendar-task-details">
+        <summary>Edit activity details</summary>
+        <div className="calendar-task-detail-fields">
+          <label>Activity<input maxLength={240} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => saveField("title", title)} /></label>
+          <label>Department<input maxLength={120} value={department} onChange={(event) => setDepartment(event.target.value)} onBlur={() => saveField("department", department)} /></label>
+          <label>Owner<input maxLength={160} value={owner} onChange={(event) => setOwner(event.target.value)} onBlur={() => saveField("owner", owner)} placeholder="Assign an owner" /></label>
+          <label>CMS/TJC or policy citation<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} onBlur={() => saveField("sourceReference", sourceReference)} /></label>
+          <label className="calendar-notes-field">Notes<textarea maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} onBlur={() => saveField("notes", notes)} placeholder="Do not enter patient identifiers or PHI." /></label>
+        </div>
+        {task.isCustom && <button className="calendar-delete-button" type="button" onClick={() => void onDelete(task.id)}><Trash2 size={14} />Delete custom activity</button>}
+      </details>
+    </article>
   );
 }
 

@@ -1,10 +1,13 @@
 import { readinessDomains } from "./types";
+import { createQuarterlyReadinessPlan } from "./calendarPlan";
 import type {
   ActionStatus,
   CorrectiveAction,
   CrosswalkEntry,
   CrosswalkReviewStatus,
   ReadinessDomain,
+  ReadinessPlanStatus,
+  ReadinessPlanTask,
   Survey,
   SurveyStatus,
   SurveyChecklistItem,
@@ -19,6 +22,7 @@ export interface ReadinessSnapshot {
   crosswalk: CrosswalkEntry[];
   checklistItems: SurveyChecklistItem[];
   tracerSteps: TracerStep[];
+  calendarTasks: ReadinessPlanTask[];
 }
 
 const storageKey = "readyrounds.personal.v1";
@@ -234,6 +238,36 @@ function parseTracerStep(value: unknown): TracerStep {
   };
 }
 
+function parseCalendarTask(value: unknown): ReadinessPlanTask {
+  if (!isRecord(value)) throw new Error("The backup contains an invalid readiness plan activity.");
+  const status = value.status;
+  const domain = value.domain;
+  const date = requiredString(value.date, "readiness activity date", 10);
+  if (
+    (status !== "Not started" && status !== "In progress" && status !== "Complete"
+      && status !== "Needs follow-up" && status !== "Not applicable")
+    || (typeof domain !== "string" && domain !== "Other / local priority")
+    || (typeof domain === "string" && domain !== "Other / local priority"
+      && !readinessDomains.some((candidate) => candidate === domain))
+    || typeof value.isCustom !== "boolean"
+    || !isDateOnly(date)
+  ) {
+    throw new Error("The backup contains an invalid readiness activity status, domain, or date.");
+  }
+  return {
+    id: requiredString(value.id, "readiness activity ID", 100),
+    title: requiredString(value.title, "readiness activity title", 240),
+    department: requiredString(value.department, "readiness activity department", 120),
+    domain: domain as ReadinessDomain,
+    date,
+    status: status as ReadinessPlanStatus,
+    owner: optionalString(value.owner, "readiness activity owner", 160) ?? "",
+    sourceReference: optionalString(value.sourceReference, "readiness activity source reference", 240) ?? "",
+    notes: optionalString(value.notes, "readiness activity notes", 1000) ?? "",
+    isCustom: value.isCustom,
+  };
+}
+
 function parseSnapshot(value: unknown, version: number): ReadinessSnapshot {
   if (!isRecord(value)) throw new Error("The backup does not contain ReadyRounds data.");
   const keys = ["surveys", "tracers", "actions", "crosswalk"] as const;
@@ -251,9 +285,15 @@ function parseSnapshot(value: unknown, version: number): ReadinessSnapshot {
     tracerSteps: version >= 2 && Array.isArray(value.tracerSteps)
       ? value.tracerSteps.map(parseTracerStep)
       : [],
+    calendarTasks: version >= 3 && Array.isArray(value.calendarTasks)
+      ? value.calendarTasks.map(parseCalendarTask)
+      : [],
   };
   if (version >= 2 && (!Array.isArray(value.checklistItems) || !Array.isArray(value.tracerSteps))) {
     throw new Error("The backup is missing checklist or tracer observation records.");
+  }
+  if (version >= 3 && !Array.isArray(value.calendarTasks)) {
+    throw new Error("The backup is missing readiness plan activities.");
   }
   const surveyIds = new Set(snapshot.surveys.map((survey) => survey.id));
   const tracerIds = new Set(snapshot.tracers.map((tracer) => tracer.id));
@@ -283,7 +323,7 @@ function decodeBackup(contents: string): ReadinessSnapshot {
   if (
     !isRecord(value)
     || value.format !== backupFormat
-    || (value.version !== 1 && value.version !== 2)
+    || (value.version !== 1 && value.version !== 2 && value.version !== 3)
   ) {
     throw new Error("This is not a supported ReadyRounds backup file.");
   }
@@ -298,6 +338,7 @@ function emptySnapshot(): ReadinessSnapshot {
     crosswalk: [],
     checklistItems: [],
     tracerSteps: [],
+    calendarTasks: [],
   };
 }
 
@@ -309,7 +350,7 @@ function readSnapshot(): ReadinessSnapshot {
 function saveSnapshot(snapshot: ReadinessSnapshot): void {
   const backup = {
     format: backupFormat,
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     data: snapshot,
   };
@@ -638,10 +679,59 @@ export function createLocalReadinessStore() {
       saveSnapshot(snapshot);
     },
 
+    async ensureQuarterlyPlan(year: number): Promise<ReadinessPlanTask[]> {
+      if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+        throw new Error("Choose a calendar year between 2000 and 2100.");
+      }
+      const snapshot = readSnapshot();
+      const existing = snapshot.calendarTasks.filter((task) => task.date.startsWith(`${year}-`));
+      const existingIds = new Set(snapshot.calendarTasks.map((task) => task.id));
+      const missingStarterTasks = createQuarterlyReadinessPlan(year)
+        .filter((task) => !existingIds.has(task.id));
+      if (missingStarterTasks.length === 0) return existing;
+      snapshot.calendarTasks = [...snapshot.calendarTasks, ...missingStarterTasks];
+      saveSnapshot(snapshot);
+      return [...existing, ...missingStarterTasks];
+    },
+
+    async createCalendarTask(
+      input: Omit<ReadinessPlanTask, "id" | "isCustom">,
+    ): Promise<ReadinessPlanTask> {
+      const task = parseCalendarTask({ ...input, id: newId(), isCustom: true });
+      const snapshot = readSnapshot();
+      snapshot.calendarTasks = [...snapshot.calendarTasks, task];
+      saveSnapshot(snapshot);
+      return task;
+    },
+
+    async updateCalendarTask(
+      id: string,
+      updates: Partial<Pick<ReadinessPlanTask, "title" | "department" | "domain" | "date" | "status" | "owner" | "sourceReference" | "notes">>,
+    ): Promise<ReadinessPlanTask> {
+      const snapshot = readSnapshot();
+      const index = snapshot.calendarTasks.findIndex((task) => task.id === id);
+      if (index < 0) throw new Error("Readiness activity not found in this browser.");
+      const task = parseCalendarTask({ ...snapshot.calendarTasks[index], ...updates });
+      snapshot.calendarTasks[index] = task;
+      saveSnapshot(snapshot);
+      return task;
+    },
+
+    async deleteCalendarTask(id: string): Promise<void> {
+      const snapshot = readSnapshot();
+      const task = snapshot.calendarTasks.find((item) => item.id === id);
+      if (!task) throw new Error("Readiness activity not found in this browser.");
+      if (!task.isCustom) {
+        throw new Error("Starter-plan activities cannot be deleted. Mark one Not applicable or edit its schedule instead.");
+      }
+      snapshot.calendarTasks = snapshot.calendarTasks.filter((item) => item.id !== id);
+      saveSnapshot(snapshot);
+    },
+
     exportBackup(): string {
       return JSON.stringify({
         format: backupFormat,
-        version: 2,
+        version: 3,
         exportedAt: new Date().toISOString(),
         data: readSnapshot(),
       }, null, 2);

@@ -1,6 +1,7 @@
 export type SurveyStatus = "In progress" | "Scheduled" | "Complete";
 export type ActionStatus = "Open" | "In review" | "Complete";
 export type ChecklistStatus = "Not started" | "In progress" | "Complete" | "Needs follow-up";
+export type ReadinessPlanStatus = ChecklistStatus | "Not applicable";
 export type TracerOutcome = "Not assessed" | "As expected" | "Opportunity" | "Safety concern";
 export type CrosswalkReviewStatus = "Source needed" | "In review" | "Current";
 
@@ -114,5 +115,18 @@ export interface ReadinessEvent {
   title: string;
   department: string;
   date: string;
-  kind: "Mock survey" | "Tracer" | "Review";
+  kind: "Mock survey" | "Tracer" | "Review" | "Readiness task";
+}
+
+export interface ReadinessPlanTask {
+  id: string;
+  title: string;
+  department: string;
+  domain: ReadinessDomain;
+  date: string;
+  status: ReadinessPlanStatus;
+  owner: string;
+  sourceReference: string;
+  notes: string;
+  isCustom: boolean;
 }
