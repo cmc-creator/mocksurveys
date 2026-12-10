@@ -26,6 +26,10 @@ export interface CorrectiveAction {
   owner: string;
   dueDate: string;
   status: ActionStatus;
+  effectivenessCheckedAt?: string | null;
+  sourceType?: "survey" | "tracer";
+  sourceId?: string;
+  findingSummary?: string;
 }
 
 export interface CrosswalkEntry {
@@ -35,6 +39,7 @@ export interface CrosswalkEntry {
   cmsSource: string;
   accreditationSource: string;
   reviewStatus: "Source needed" | "In review" | "Current";
+  revision?: string;
   sourceUrl?: string;
   effectiveDate?: string;
 }

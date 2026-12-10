@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
+using HospitalCompliance.Functions.Security;
 
 var host = new HostBuilder()
     .ConfigureFunctionsWebApplication()
@@ -13,6 +14,7 @@ var host = new HostBuilder()
         }
 
         services.AddSingleton(NpgsqlDataSource.Create(connectionString));
+        services.AddSingleton<EntraBearerAuthentication>();
     })
     .Build();
 

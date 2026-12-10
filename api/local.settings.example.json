@@ -3,6 +3,10 @@
   "Values": {
     "AzureWebJobsStorage": "UseDevelopmentStorage=true",
     "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
-    "POSTGRES_CONNECTION_STRING": "Host=localhost;Port=5432;Database=readyrounds;Username=postgres;Password=replace-locally"
+    "POSTGRES_CONNECTION_STRING": "Host=localhost;Port=5432;Database=readyrounds;Username=postgres;Password=replace-locally",
+    "ENTRA_TENANT_ID": "replace-with-hospital-tenant-guid",
+    "ENTRA_ALLOWED_CLIENT_ID": "replace-with-spa-client-guid",
+    "ENTRA_API_AUDIENCE": "api://replace-with-api-client-guid",
+    "ENTRA_REQUIRED_SCOPE": "access_as_user"
   }
 }
