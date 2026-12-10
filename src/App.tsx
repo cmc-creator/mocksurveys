@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowDownRight,
   ArrowRight,
+  BookOpen,
   CalendarDays,
   Check,
   ChevronDown,
@@ -29,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { createLocalReadinessStore, type ReadinessSnapshot } from "./localStore";
+import type { TjcChapter } from "./tjcCatalog";
 import { readinessDomains } from "./types";
 import type {
   ActionStatus,
@@ -49,6 +51,7 @@ type Page =
   | "tracers"
   | "crosswalks"
   | "cmsStandards"
+  | "tjcStandards"
   | "actions"
   | "calendar"
   | "psychiatry";
@@ -82,6 +85,7 @@ const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = 
   { id: "tracers", label: "Tracers", icon: Activity },
   { id: "crosswalks", label: "CMS crosswalks", icon: FileCheck2 },
   { id: "cmsStandards", label: "CMS standards", icon: FileText },
+  { id: "tjcStandards", label: "Joint Commission", icon: BookOpen },
   { id: "actions", label: "Corrective actions", icon: ListChecks },
   { id: "calendar", label: "Readiness calendar", icon: CalendarDays },
 ];
@@ -621,6 +625,7 @@ function App() {
                     </div>
                   )
               )}
+              {page === "tjcStandards" && <TjcStandardsPage />}
               {page === "actions" && (
                 <ActionsPage
                   actions={actions}
@@ -1119,6 +1124,192 @@ function CmsStandardsPage({ catalog }: { catalog: CmsCatalog }) {
         <div className="table-footnote">
           <span>{filteredSections.length} of {catalog.sections.length} sections · {displayedParagraphs} provisions</span>
           <span>Part 482 includes specialty requirements that may not apply to every hospital.</span>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function TjcStandardsPage() {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [chapters, setChapters] = useState<TjcChapter[]>([]);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [importing, setImporting] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void import("./tjcCatalog")
+      .then(({ listTjcChapters }) => listTjcChapters())
+      .then((savedChapters) => { if (active) setChapters(savedChapters); })
+      .catch((cause) => {
+        if (active) setCatalogError(cause instanceof Error ? cause.message : "Could not load chapters saved in this browser.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const matches = useMemo(() => {
+    const searchText = query.trim().toLocaleLowerCase();
+    if (!searchText) return [];
+    return chapters.flatMap((chapter) => chapter.pages.flatMap((page) => {
+      const position = page.text.toLocaleLowerCase().indexOf(searchText);
+      if (position < 0) return [];
+      const start = Math.max(0, position - 120);
+      const end = Math.min(page.text.length, position + searchText.length + 180);
+      return [{
+        chapterName: chapter.name,
+        pageNumber: page.pageNumber,
+        snippet: `${start > 0 ? "..." : ""}${page.text.slice(start, end)}${end < page.text.length ? "..." : ""}`,
+        text: page.text,
+      }];
+    }));
+  }, [chapters, query]);
+
+  async function importFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (files.length === 0) return;
+
+    setImporting(true);
+    setImportMessage(null);
+    setImportErrors([]);
+    setCatalogError(null);
+    let importedCount = 0;
+    const failures: string[] = [];
+
+    try {
+      const { extractTjcChapter, listTjcChapters, saveTjcChapter } = await import("./tjcCatalog");
+      for (const [index, file] of files.entries()) {
+        setImportMessage(`Reading ${file.name} (${index + 1} of ${files.length})...`);
+        try {
+          const chapter = await extractTjcChapter(file);
+          await saveTjcChapter(chapter);
+          importedCount += 1;
+        } catch (cause) {
+          failures.push(`${file.name}: ${cause instanceof Error ? cause.message : "Import failed."}`);
+        }
+      }
+      setChapters(await listTjcChapters());
+    } catch (cause) {
+      setCatalogError(cause instanceof Error ? cause.message : "Could not import or refresh the local chapter catalog.");
+    } finally {
+      setImporting(false);
+      setImportMessage(`${importedCount} of ${files.length} chapter PDF(s) imported.`);
+      setImportErrors(failures);
+    }
+  }
+
+  async function removeChapter(chapter: TjcChapter) {
+    if (!window.confirm(`Remove "${chapter.name}" from this browser?`)) return;
+    setCatalogError(null);
+    try {
+      const { deleteTjcChapter } = await import("./tjcCatalog");
+      await deleteTjcChapter(chapter.id);
+      setChapters((current) => current.filter((item) => item.id !== chapter.id));
+    } catch (cause) {
+      setCatalogError(cause instanceof Error ? cause.message : "Could not remove the chapter.");
+    }
+  }
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="LOCAL REFERENCE LIBRARY"
+        title="Joint Commission standards"
+        description="Import authorized chapter PDFs once, then search standards and EPs in this browser."
+      />
+      <div className="source-notice tjc-source-notice">
+        <BookOpen size={18} />
+        <p>
+          <strong>Browser-local library.</strong> PDFs are processed on this device; extracted text stays in this browser and is not included in ReadyRounds backups or uploaded to a server. File names become chapter labels, so include the program and edition when importing multiple manuals. Keep the original PDFs securely so you can re-import them if browser data is cleared.{" "}
+          <a className="edition-link" href={jointCommissionEditionUrl} target="_blank" rel="noreferrer">Open Joint Commission Edition <ExternalLink size={12} /></a>
+        </p>
+      </div>
+      <section className="panel tjc-catalog-panel" aria-label="Joint Commission chapter catalog">
+        <div className="table-toolbar tjc-catalog-toolbar">
+          <div>
+            <strong className="table-title">Imported chapters</strong>
+            <span className="toolbar-subtitle">{chapters.length} chapter PDF(s) saved in this browser</span>
+          </div>
+          <div className="tjc-catalog-actions">
+            <label className="tjc-search">
+              <span className="visually-hidden">Search Joint Commission standards</span>
+              <Search size={16} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search Joint Commission standards"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search citation, EP, or wording"
+              />
+            </label>
+            <input
+              ref={fileInput}
+              className="visually-hidden"
+              type="file"
+              accept=".pdf,application/pdf"
+              multiple
+              onChange={(event) => void importFiles(event)}
+            />
+            <button className="button-primary" type="button" disabled={importing} onClick={() => fileInput.current?.click()}>
+              <Upload size={15} />{importing ? "Importing..." : "Import chapter PDFs"}
+            </button>
+          </div>
+        </div>
+        {importMessage && <div className="tjc-import-status" role="status">{importMessage}</div>}
+        {importErrors.length > 0 && (
+          <div className="tjc-import-errors" role="alert">
+            <strong>Some files could not be imported:</strong>
+            <ul>{importErrors.map((error) => <li key={error}>{error}</li>)}</ul>
+          </div>
+        )}
+        {catalogError && <div className="tjc-import-errors" role="alert">{catalogError}</div>}
+        {loading ? (
+          <div className="empty-state" role="status">Loading chapters saved in this browser...</div>
+        ) : query.trim() ? (
+          <div className="tjc-result-list">
+            <div className="tjc-result-count">{matches.length} page(s) match “{query.trim()}”{matches.length > 100 ? " · showing first 100" : ""}</div>
+            {matches.slice(0, 100).map((match, index) => (
+              <details className="tjc-result" key={`${match.chapterName}-${match.pageNumber}-${index}`}>
+                <summary>
+                  <span><strong>{match.chapterName}</strong> · Page {match.pageNumber}</span>
+                  <p>{match.snippet}</p>
+                </summary>
+                <div className="tjc-result-full-text"><p>{match.text}</p></div>
+              </details>
+            ))}
+            {matches.length === 0 && <div className="empty-state">No imported chapter pages match this search.</div>}
+          </div>
+        ) : chapters.length > 0 ? (
+          <div className="tjc-chapter-list">
+            {chapters.map((chapter) => (
+              <article className="tjc-chapter-card" key={chapter.id}>
+                <div>
+                  <strong>{chapter.name}</strong>
+                  <span>{chapter.pages.length} text page(s) · Imported {new Date(chapter.importedAt).toLocaleDateString()}</span>
+                </div>
+                <button className="icon-button danger-icon" type="button" aria-label={`Remove ${chapter.name}`} onClick={() => void removeChapter(chapter)}>
+                  <Trash2 size={15} />
+                </button>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state tjc-empty-state">
+            {catalogError
+              ? "The local chapter catalog could not be loaded."
+              : "No chapters imported yet. Save chapter PDFs from Edition, then select one or more files here."}
+          </div>
+        )}
+        <div className="table-footnote">
+          <span>Search results show the chapter and PDF page.</span>
+          <span>Verify citations and applicability with your compliance team.</span>
         </div>
       </section>
     </>
