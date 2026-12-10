@@ -8,7 +8,9 @@ The deployed frontend is a public static website with no sign-in, authorization,
 
 Use only a device and browser profile you control. Do not enter patient identifiers, PHI, credentials, or other sensitive information. Export regular backups from the app; backup files are unencrypted JSON and should be stored securely. Importing a backup replaces the data in the current browser.
 
-The frontend does not contain authoritative CMS requirement text, execute survey checklists, capture detailed tracer observations, upload evidence, or provide an audit log. It does not determine or guarantee compliance. Findings, source mappings, and readiness work must be validated by qualified hospital staff.
+The app supports editable per-survey workpapers (domain, prompt, owner, due date, source and policy references, notes, and checklist-driven progress), structured tracer journey checkpoints and outcomes, corrective-action follow-up, and crosswalk source-review dates on the calendar. Workpapers start empty: populate them from current, organization-approved sources and policies. Domain names are organizational groupings, not standards or a claim of exhaustive coverage.
+
+The app does not bundle Joint Commission standards or authoritative CMS requirement text, upload evidence, or provide a server-side audit log. Public access to a standard does not by itself grant permission to reproduce or redistribute its full text; use authorized references or enter short citations and links. The app does not determine or guarantee compliance. Validate content and readiness decisions with qualified hospital staff.
 
 ## Run locally
 

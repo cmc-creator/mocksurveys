@@ -22,19 +22,24 @@ import {
   ShieldCheck,
   Sun,
   TriangleAlert,
+  Trash2,
   Upload,
   Users,
   X,
 } from "lucide-react";
 import { createLocalReadinessStore, type ReadinessSnapshot } from "./localStore";
+import { readinessDomains } from "./types";
 import type {
   ActionStatus,
   CorrectiveAction,
   CrosswalkEntry,
+  CrosswalkReviewStatus,
   ReadinessEvent,
   Survey,
   SurveyStatus,
+  SurveyChecklistItem,
   Tracer,
+  TracerStep,
 } from "./types";
 
 type Page =
@@ -48,6 +53,24 @@ type Page =
 
 type Theme = "light" | "dark";
 const themeStorageKey = "readyrounds.theme";
+
+const facilityAreaOptions = [
+  "Hospital-wide",
+  "Inpatient psychiatry",
+  "Outpatient",
+  "Emergency services",
+  "Med-surg",
+  "Surgery / perioperative",
+  "Pharmacy",
+  "Infection prevention",
+  "Facilities and life safety",
+  "Laboratory",
+  "Imaging",
+  "Staffing and competency",
+  "Medical records",
+  "Quality and performance improvement",
+  "Other / local priority",
+];
 
 const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -75,6 +98,8 @@ function App() {
   const [tracers, setTracers] = useState<Tracer[]>([]);
   const [actions, setActions] = useState<CorrectiveAction[]>([]);
   const [crosswalk, setCrosswalk] = useState<CrosswalkEntry[]>([]);
+  const [checklistItems, setChecklistItems] = useState<SurveyChecklistItem[]>([]);
+  const [tracerSteps, setTracerSteps] = useState<TracerStep[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
@@ -82,6 +107,8 @@ function App() {
   const [dialog, setDialog] = useState<"survey" | "tracer" | null>(null);
   const [actionDialogOpen, setActionDialogOpen] = useState(false);
   const [showCrosswalkDialog, setShowCrosswalkDialog] = useState(false);
+  const [checklistSurveyId, setChecklistSurveyId] = useState<string | null>(null);
+  const [tracerRunId, setTracerRunId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -108,6 +135,8 @@ function App() {
         setTracers(snapshot.tracers);
         setActions(snapshot.actions);
         setCrosswalk(snapshot.crosswalk);
+        setChecklistItems(snapshot.checklistItems);
+        setTracerSteps(snapshot.tracerSteps);
       })
       .catch((cause: unknown) => {
         if (active) {
@@ -139,8 +168,15 @@ function App() {
         date: tracer.date,
         kind: "Tracer" as const,
       })),
+      ...crosswalk.flatMap((entry) => entry.nextReviewDate ? [{
+        id: `crosswalk-review-${entry.id}`,
+        title: `Review: ${entry.topic}`,
+        department: entry.department,
+        date: entry.nextReviewDate,
+        kind: "Review" as const,
+      }] : []),
     ],
-    [surveys, tracers],
+    [crosswalk, surveys, tracers],
   );
 
   const pageTitle =
@@ -156,6 +192,8 @@ function App() {
     setTracers(snapshot.tracers);
     setActions(snapshot.actions);
     setCrosswalk(snapshot.crosswalk);
+    setChecklistItems(snapshot.checklistItems);
+    setTracerSteps(snapshot.tracerSteps);
   }
 
   function exportBackup() {
@@ -212,6 +250,8 @@ function App() {
       ),
     [search, surveys],
   );
+  const selectedChecklistSurvey = surveys.find((survey) => survey.id === checklistSurveyId);
+  const selectedTracer = tracers.find((tracer) => tracer.id === tracerRunId);
 
   async function createSurvey(name: string, department: string, date: string) {
     setOperationError(null);
@@ -241,10 +281,49 @@ function App() {
     }
   }
 
-  async function createTracer(name: string, department: string, date: string) {
+  async function addChecklistItem(input: Omit<SurveyChecklistItem, "id">) {
     setOperationError(null);
     try {
-      const tracer = await api.createTracer(name, department, date);
+      await api.createChecklistItem(input);
+      const snapshot = await api.load();
+      setChecklistItems(snapshot.checklistItems);
+      setSurveys(snapshot.surveys);
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not add the checklist item.");
+    }
+  }
+
+  async function changeChecklistItem(
+    id: string,
+    updates: Pick<SurveyChecklistItem, "domain" | "prompt" | "status" | "owner" | "dueDate" | "sourceReference" | "policyReference" | "notes">,
+  ) {
+    setOperationError(null);
+    try {
+      await api.updateChecklistItem(id, updates);
+      const snapshot = await api.load();
+      setChecklistItems(snapshot.checklistItems);
+      setSurveys(snapshot.surveys);
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not update the checklist item.");
+    }
+  }
+
+  async function removeChecklistItem(id: string) {
+    setOperationError(null);
+    try {
+      await api.deleteChecklistItem(id);
+      const snapshot = await api.load();
+      setChecklistItems(snapshot.checklistItems);
+      setSurveys(snapshot.surveys);
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not remove the checklist item.");
+    }
+  }
+
+  async function createTracer(name: string, department: string, date: string, kind: Tracer["kind"] = "Care journey") {
+    setOperationError(null);
+    try {
+      const tracer = await api.createTracer(name, department, date, kind);
       setTracers((current) => [tracer, ...current]);
       setDialog(null);
     } catch (cause) {
@@ -261,6 +340,41 @@ function App() {
       )));
     } catch (cause) {
       setOperationError(cause instanceof Error ? cause.message : "Could not update the tracer.");
+    }
+  }
+
+  async function addTracerStep(input: Omit<TracerStep, "id" | "sequence">) {
+    setOperationError(null);
+    try {
+      const step = await api.addTracerStep(input);
+      setTracerSteps((current) => [...current, step]);
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not add the tracer observation.");
+    }
+  }
+
+  async function changeTracerStep(
+    id: string,
+    updates: Pick<TracerStep, "stage" | "department" | "role" | "checkpoint" | "outcome" | "notes" | "sourceReference" | "policyReference">,
+  ) {
+    setOperationError(null);
+    try {
+      await api.updateTracerStep(id, updates);
+      setTracerSteps((current) => current.map((step) => step.id === id ? { ...step, ...updates } : step));
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not update the tracer observation.");
+    }
+  }
+
+  async function removeTracerStep(id: string) {
+    setOperationError(null);
+    try {
+      await api.deleteTracerStep(id);
+      const snapshot = await api.load();
+      setTracerSteps(snapshot.tracerSteps);
+      setTracers(snapshot.tracers);
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not remove the tracer observation.");
     }
   }
 
@@ -311,6 +425,8 @@ function App() {
     effectiveDate: string,
     accreditationSource: string,
     accreditationAuthorized: boolean,
+    internalPolicyReference: string,
+    nextReviewDate: string,
   ) {
     setOperationError(null);
     try {
@@ -323,11 +439,25 @@ function App() {
         effectiveDate,
         accreditationSource,
         accreditationAuthorized,
+        internalPolicyReference,
+        nextReviewDate,
       );
       setCrosswalk((current) => [entry, ...current]);
       setShowCrosswalkDialog(false);
     } catch (cause) {
       setOperationError(cause instanceof Error ? cause.message : "Could not create the mapping.");
+    }
+  }
+
+  async function updateCrosswalk(id: string, status: CrosswalkReviewStatus, nextReviewDate: string) {
+    setOperationError(null);
+    try {
+      await api.updateCrosswalk(id, status, nextReviewDate);
+      setCrosswalk((current) => current.map((entry) => entry.id === id
+        ? { ...entry, reviewStatus: status, nextReviewDate: nextReviewDate || undefined }
+        : entry));
+    } catch (cause) {
+      setOperationError(cause instanceof Error ? cause.message : "Could not update the source review.");
     }
   }
 
@@ -431,20 +561,24 @@ function App() {
               {page === "surveys" && (
                 <SurveysPage
                   surveys={filteredSurveys}
+                  checklistItems={checklistItems}
                   search={search}
                   onSearch={setSearch}
                   onCreate={() => setDialog("survey")}
                   onUpdate={updateSurvey}
+                  onManageChecklist={setChecklistSurveyId}
                 />
               )}
               {page === "tracers" && (
                 <TracersPage
                   tracers={tracers}
+                  tracerSteps={tracerSteps}
                   onCreate={() => setDialog("tracer")}
                   onUpdate={updateTracer}
+                  onOpen={setTracerRunId}
                 />
               )}
-              {page === "crosswalks" && <CrosswalkPage entries={crosswalk} onCreate={() => setShowCrosswalkDialog(true)} />}
+              {page === "crosswalks" && <CrosswalkPage entries={crosswalk} onCreate={() => setShowCrosswalkDialog(true)} onUpdate={updateCrosswalk} />}
               {page === "actions" && (
                 <ActionsPage
                   actions={actions}
@@ -458,10 +592,12 @@ function App() {
               {page === "psychiatry" && (
                 <PsychiatryPage
                   crosswalk={crosswalk}
+                  checklistItems={checklistItems.filter((item) => surveys.some((survey) => survey.id === item.surveyId && survey.department === "Inpatient psychiatry"))}
                   surveys={surveys.filter((survey) => survey.department === "Inpatient psychiatry")}
                   tracers={tracers.filter((tracer) => tracer.department === "Inpatient psychiatry")}
                   actions={actions.filter((action) => action.department === "Inpatient psychiatry")}
                   onNewTracer={() => setDialog("tracer")}
+                  onNewSurvey={() => setDialog("survey")}
                 />
               )}
             </>
@@ -487,6 +623,27 @@ function App() {
         <CreateCrosswalkDialog
           onClose={() => setShowCrosswalkDialog(false)}
           onCreate={createCrosswalk}
+        />
+      )}
+      {selectedChecklistSurvey && (
+        <SurveyChecklistDialog
+          survey={selectedChecklistSurvey}
+          items={checklistItems.filter((item) => item.surveyId === selectedChecklistSurvey.id)}
+          onClose={() => setChecklistSurveyId(null)}
+          onAdd={addChecklistItem}
+          onUpdate={changeChecklistItem}
+          onDelete={removeChecklistItem}
+        />
+      )}
+      {selectedTracer && (
+        <TracerRunDialog
+          tracer={selectedTracer}
+          steps={tracerSteps.filter((step) => step.tracerId === selectedTracer.id)}
+          onClose={() => setTracerRunId(null)}
+          onAdd={addTracerStep}
+          onUpdate={changeTracerStep}
+          onDelete={removeTracerStep}
+          onUpdateStatus={updateTracer}
         />
       )}
     </div>
@@ -672,20 +829,24 @@ function MetricCard({
 
 function SurveysPage({
   surveys,
+  checklistItems,
   search,
   onSearch,
   onCreate,
   onUpdate,
+  onManageChecklist,
 }: {
   surveys: Survey[];
+  checklistItems: SurveyChecklistItem[];
   search: string;
   onSearch: (value: string) => void;
   onCreate: () => void;
   onUpdate: (id: string, status: SurveyStatus, progress: number) => void;
+  onManageChecklist: (surveyId: string) => void;
 }) {
   return (
     <>
-      <PageHeading eyebrow="SURVEY MANAGEMENT" title="Mock surveys" description="Schedule reviews and manually track progress; no requirements checklist is configured." action={{ label: "New mock survey", onClick: onCreate }} />
+      <PageHeading eyebrow="SURVEY MANAGEMENT" title="Mock surveys" description="Build a locally verified workpaper for each review; progress follows checklist completion." action={{ label: "New mock survey", onClick: onCreate }} />
       <div className="panel table-panel">
         <div className="table-toolbar">
           <div className="filter-search"><Search size={17} /><input aria-label="Search surveys" placeholder="Search surveys or departments" value={search} onChange={(event) => onSearch(event.target.value)} /></div>
@@ -693,16 +854,19 @@ function SurveysPage({
         </div>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Survey</th><th>Department</th><th>Scheduled date</th><th>Progress</th><th>Status</th></tr></thead>
+            <thead><tr><th>Survey</th><th>Department</th><th>Scheduled date</th><th>Progress</th><th>Status</th><th>Workpaper</th></tr></thead>
             <tbody>{surveys.map((survey) => (
               <tr key={survey.id}>
+                {(() => {
+                  const count = checklistItems.filter((item) => item.surveyId === survey.id).length;
+                  return <>
                 <td><div className="table-primary"><span className="table-icon"><ClipboardCheck size={16} /></span><strong>{survey.name}</strong></div></td>
                 <td>{survey.department}</td>
                 <td>{dateLabel(survey.date)}, {new Date(`${survey.date}T12:00:00`).getFullYear()}</td>
                 <td>
                   <div className="survey-progress-editor">
                     <div className="table-progress"><div className="mini-track"><span style={{ width: `${survey.progress}%` }} /></div>{survey.progress}%</div>
-                    <select aria-label={`Update progress for ${survey.name}`} value={survey.progress} onChange={(event) => {
+                    <select aria-label={`Update progress for ${survey.name}`} value={survey.progress} disabled={count > 0} title={count > 0 ? "Progress is calculated from checklist items" : undefined} onChange={(event) => {
                       const progress = Number(event.target.value);
                       const status = survey.status === "Complete" && progress < 100 ? "In progress" : survey.status;
                       onUpdate(survey.id, status, progress);
@@ -711,34 +875,41 @@ function SurveysPage({
                     </select>
                   </div>
                 </td>
-                <td><select aria-label={`Update status for ${survey.name}`} value={survey.status} onChange={(event) => {
+                <td><select aria-label={`Update status for ${survey.name}`} value={survey.status} disabled={count > 0} title={count > 0 ? "Status is calculated from checklist items" : undefined} onChange={(event) => {
                   const status = event.target.value;
                   if (isSurveyStatus(status)) onUpdate(survey.id, status, survey.progress);
                 }}><option>Scheduled</option><option>In progress</option><option>Complete</option></select></td>
+                <td><button className="button-secondary workpaper-button" type="button" onClick={() => onManageChecklist(survey.id)}><ClipboardList size={14} />{count ? `${count} items` : "Build checklist"}</button></td>
+                  </>;
+                })()}
               </tr>
             ))}</tbody>
           </table>
           {surveys.length === 0 && <div className="empty-state">No surveys match “{search}”.</div>}
         </div>
-        <div className="table-footnote"><span>Showing {surveys.length} surveys</span><span>Loaded from the configured facility database</span></div>
+        <div className="table-footnote"><span>Showing {surveys.length} surveys</span><span>Use facility-approved sources and locally validated workpapers</span></div>
       </div>
-      <div className="notice-card"><ShieldCheck size={18} /><div><strong>Progress is manually maintained</strong><p>No standards checklist or survey observation form is configured in this build. Validate your local content before using these progress values.</p></div></div>
+      <div className="notice-card"><ShieldCheck size={18} /><div><strong>Configurable workpaper</strong><p>Add the current source, local policy, owner, due date, and notes for every review item. These domain prompts are organizational categories—not Joint Commission or CMS requirements.</p></div></div>
     </>
   );
 }
 
 function TracersPage({
   tracers,
+  tracerSteps,
   onCreate,
   onUpdate,
+  onOpen,
 }: {
   tracers: Tracer[];
+  tracerSteps: TracerStep[];
   onCreate: () => void;
   onUpdate: (id: string, status: Tracer["status"]) => void;
+  onOpen: (tracerId: string) => void;
 }) {
   return (
     <>
-      <PageHeading eyebrow="TRACER WORKFLOWS" title="Tracers" description="Schedule a tracer and track its status without entering patient identifiers." action={{ label: "Plan tracer", onClick: onCreate }} />
+      <PageHeading eyebrow="TRACER WORKFLOWS" title="Tracers" description="Record journey stages, roles, checkpoints, observations, and follow-up opportunities." action={{ label: "Plan tracer", onClick: onCreate }} />
       <div className="tracer-grid">
         {tracers.map((tracer) => (
           <article className="panel tracer-card" key={tracer.id}>
@@ -751,12 +922,13 @@ function TracersPage({
             <span className="eyebrow">{tracer.kind.toUpperCase()}</span>
             <h2>{tracer.name}</h2>
             <p>{tracer.department}</p>
-            <div className="tracer-card-footer"><span><CalendarDays size={15} /> {dateLabel(tracer.date)}, {new Date(`${tracer.date}T12:00:00`).getFullYear()}</span><button type="button" aria-label={`Open ${tracer.name}`}><ArrowRight size={16} /></button></div>
+            <div className="tracer-observation-count">{tracerSteps.filter((step) => step.tracerId === tracer.id).length} documented checkpoints</div>
+            <div className="tracer-card-footer"><span><CalendarDays size={15} /> {dateLabel(tracer.date)}, {new Date(`${tracer.date}T12:00:00`).getFullYear()}</span><button type="button" aria-label={`Open ${tracer.name}`} onClick={() => onOpen(tracer.id)}><ArrowRight size={16} /></button></div>
           </article>
         ))}
         <button type="button" className="new-tracer-card" onClick={onCreate}><span><Plus size={20} /></span><strong>Create a tracer</strong><small>Start with a synthetic or de-identified workflow</small></button>
       </div>
-      <div className="notice-card"><ShieldCheck size={18} /><div><strong>Keep tracer examples privacy-safe</strong><p>This build tracks tracer schedules and status; detailed tracer prompts and observations are not implemented. Do not include patient identifiers or PHI.</p></div></div>
+      <div className="notice-card"><ShieldCheck size={18} /><div><strong>Document the process, never the patient</strong><p>Use role-based observations and process checkpoints only. Keep notes free of patient identifiers and PHI. A safety concern should be escalated through your established hospital process.</p></div></div>
     </>
   );
 }
@@ -764,19 +936,21 @@ function TracersPage({
 function CrosswalkPage({
   entries,
   onCreate,
+  onUpdate,
 }: {
   entries: CrosswalkEntry[];
   onCreate: () => void;
+  onUpdate: (id: string, status: CrosswalkReviewStatus, nextReviewDate: string) => void;
 }) {
   return (
     <>
-      <PageHeading eyebrow="SOURCE MAPPING" title="CMS crosswalks" description="Link source requirements to internal policies, evidence, and survey activities." action={{ label: "Add source mapping", onClick: onCreate }} />
+      <PageHeading eyebrow="SOURCE MAPPING" title="CMS crosswalks" description="Map current source citations to local policy and schedule recurring reviews." action={{ label: "Add source mapping", onClick: onCreate }} />
       <div className="source-notice"><FileText size={18} /><p><strong>Source-controlled content.</strong> No authoritative requirement text is included. Add citations from current public CMS sources and use accreditation content only when your organization has permission to use it.</p></div>
       <div className="panel table-panel">
         <div className="table-toolbar"><div><strong className="table-title">Requirement mappings</strong><span className="toolbar-subtitle">Source and review status</span></div><button className="button-secondary" type="button"><Filter size={16} /> Filter <ChevronDown size={14} /></button></div>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Topic</th><th>Department</th><th>CMS source</th><th>Accreditation content</th><th>Review status</th></tr></thead>
+            <thead><tr><th>Topic</th><th>Department</th><th>CMS source</th><th>Accreditation / local reference</th><th>Review status</th><th>Next review</th></tr></thead>
             <tbody>{entries.map((entry) => (
               <tr key={entry.id}>
                 <td><div className="table-primary"><span className="table-icon source-icon"><FileText size={16} /></span><strong>{entry.topic}</strong></div></td>
@@ -790,13 +964,17 @@ function CrosswalkPage({
                     </>
                   ) : entry.cmsSource}
                 </td>
-                <td className="source-cell">{entry.accreditationSource}</td>
-                <td><StatusBadge status={entry.reviewStatus} /></td>
+                <td className="source-cell">{entry.accreditationSource}{entry.internalPolicyReference && <small>Local policy: {entry.internalPolicyReference}</small>}</td>
+                <td><select aria-label={`Review status for ${entry.topic}`} value={entry.reviewStatus} onChange={(event) => {
+                  const status = event.target.value;
+                  if (isCrosswalkReviewStatus(status)) onUpdate(entry.id, status, entry.nextReviewDate ?? "");
+                }}><option>Source needed</option><option>In review</option><option>Current</option></select></td>
+                <td><input aria-label={`Next review date for ${entry.topic}`} type="date" value={entry.nextReviewDate ?? ""} onChange={(event) => onUpdate(entry.id, entry.reviewStatus, event.target.value)} /></td>
               </tr>
             ))}</tbody>
           </table>
         </div>
-        <div className="table-footnote"><span>{entries.length} mappings</span><span>Not an official interpretation or compliance determination</span></div>
+        <div className="table-footnote"><span>{entries.length} mappings</span><span>Reviews appear on the readiness calendar; no compliance determination</span></div>
       </div>
     </>
   );
@@ -888,6 +1066,10 @@ function isTracerStatus(value: string): value is Tracer["status"] {
   return value === "Planned" || value === "In progress" || value === "Complete";
 }
 
+function isCrosswalkReviewStatus(value: string): value is CrosswalkReviewStatus {
+  return value === "Source needed" || value === "In review" || value === "Current";
+}
+
 function CalendarPage({ events }: { events: ReadinessEvent[] }) {
   const sortedEvents = [...events].sort((a, b) => a.date.localeCompare(b.date));
   const currentDate = new Date();
@@ -922,16 +1104,20 @@ function CalendarPage({ events }: { events: ReadinessEvent[] }) {
 
 function PsychiatryPage({
   crosswalk,
+  checklistItems,
   surveys,
   tracers,
   actions,
   onNewTracer,
+  onNewSurvey,
 }: {
   crosswalk: CrosswalkEntry[];
+  checklistItems: SurveyChecklistItem[];
   surveys: Survey[];
   tracers: Tracer[];
   actions: CorrectiveAction[];
   onNewTracer: () => void;
+  onNewSurvey: () => void;
 }) {
   const serviceLineMappings = crosswalk.filter((entry) => entry.department === "Inpatient psychiatry");
   const mappingsNeedingReview = serviceLineMappings.filter((entry) => entry.reviewStatus !== "Current").length;
@@ -947,9 +1133,13 @@ function PsychiatryPage({
       </div>
       <div className="content-grid">
         <section className="panel">
-          <div className="panel-heading"><div><h2>Configurable review prompts</h2><p>Illustrative topics; not a standards checklist</p></div><button className="text-button" type="button"><Settings2 size={15} /> Configure</button></div>
+          <div className="panel-heading"><div><h2>Psychiatry review domains</h2><p>Organizational categories, not standards text</p></div><button className="text-button" type="button" onClick={onNewSurvey}><Plus size={15} /> Start survey workpaper</button></div>
           <div className="prompt-list">
-            {["Admission and initial assessment workflow", "Care-plan review and interdisciplinary handoffs", "Medication process and reconciliation", "Environment and safety-rounding workflow", "Discharge coordination and follow-up"].map((item) => <div className="prompt-row" key={item}><span><ClipboardCheck size={16} /></span><strong>{item}</strong><span className="prompt-status">Needs local source</span></div>)}
+            {readinessDomains.filter((domain) => domain.startsWith("Inpatient psychiatry:")).map((domain) => {
+              const items = checklistItems.filter((item) => item.domain === domain);
+              const complete = items.filter((item) => item.status === "Complete").length;
+              return <div className="prompt-row" key={domain}><span><ClipboardCheck size={16} /></span><strong>{domain.replace("Inpatient psychiatry: ", "")}</strong><span className="prompt-status">{items.length ? `${complete}/${items.length} complete` : "No local items"}</span></div>;
+            })}
           </div>
         </section>
         <section className="panel">
@@ -976,10 +1166,11 @@ function CreateDialog({
 }: {
   kind: "survey" | "tracer";
   onClose: () => void;
-  onCreate: (name: string, department: string, date: string) => void | Promise<void>;
+  onCreate: (name: string, department: string, date: string, tracerKind?: Tracer["kind"]) => void | Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("Inpatient psychiatry");
+  const [tracerKind, setTracerKind] = useState<Tracer["kind"]>("Care journey");
   const [date, setDate] = useState(() => {
     const defaultDate = new Date();
     defaultDate.setDate(defaultDate.getDate() + 14);
@@ -988,21 +1179,250 @@ function CreateDialog({
   const title = kind === "survey" ? "Plan a mock survey" : "Plan a tracer";
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    onCreate(name.trim(), department, date);
+    onCreate(name.trim(), department, date, kind === "tracer" ? tracerKind : undefined);
   }
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-        <div className="dialog-header"><div><span className="dialog-icon">{kind === "survey" ? <ClipboardCheck size={18} /> : <Activity size={18} />}</span><div><h2 id="dialog-title">{title}</h2><p>Create a synthetic readiness activity</p></div></div><button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><X size={18} /></button></div>
+        <div className="dialog-header"><div><span className="dialog-icon">{kind === "survey" ? <ClipboardCheck size={18} /> : <Activity size={18} />}</span><div><h2 id="dialog-title">{title}</h2><p>Create a local readiness activity</p></div></div><button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><X size={18} /></button></div>
         <form onSubmit={submit}>
           <label>Activity name<input required pattern=".*\S.*" maxLength={100} value={name} onChange={(event) => setName(event.target.value)} placeholder={kind === "survey" ? "e.g. Quarterly readiness sweep" : "e.g. Medication handoff"} /></label>
-          <label>Department<select value={department} onChange={(event) => setDepartment(event.target.value)}><option>Inpatient psychiatry</option><option>Hospital-wide</option><option>Pharmacy</option><option>Emergency services</option><option>Med-surg</option></select></label>
+          <label>Facility type / service area<select value={department} onChange={(event) => setDepartment(event.target.value)}>{facilityAreaOptions.map((area) => <option key={area}>{area}</option>)}</select></label>
+          {kind === "tracer" && <label>Tracer type<select value={tracerKind} onChange={(event) => setTracerKind(event.target.value as Tracer["kind"])}><option>Care journey</option><option>System tracer</option></select></label>}
           <label>Scheduled date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
           <div className="dialog-warning"><TriangleAlert size={15} /><span>Do not add patient names, identifiers, or PHI to activity details.</span></div>
           <div className="dialog-actions"><button className="button-secondary" type="button" onClick={onClose}>Cancel</button><button className="button-primary" type="submit"><Plus size={16} /> Create activity</button></div>
         </form>
       </section>
     </div>
+  );
+}
+
+function SurveyChecklistDialog({
+  survey,
+  items,
+  onClose,
+  onAdd,
+  onUpdate,
+  onDelete,
+}: {
+  survey: Survey;
+  items: SurveyChecklistItem[];
+  onClose: () => void;
+  onAdd: (item: Omit<SurveyChecklistItem, "id">) => void | Promise<void>;
+  onUpdate: (id: string, updates: Pick<SurveyChecklistItem, "domain" | "prompt" | "status" | "owner" | "dueDate" | "sourceReference" | "policyReference" | "notes">) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
+}) {
+  const [domain, setDomain] = useState<SurveyChecklistItem["domain"]>("Environment of care");
+  const [prompt, setPrompt] = useState("");
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void onAdd({
+      surveyId: survey.id,
+      domain,
+      prompt: prompt.trim(),
+      status: "Not started",
+      owner: "",
+      dueDate: "",
+      sourceReference: "",
+      policyReference: "",
+      notes: "",
+    });
+    setPrompt("");
+  }
+
+  return (
+    <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="dialog execution-dialog" role="dialog" aria-modal="true" aria-labelledby="checklist-dialog-title">
+        <div className="dialog-header">
+          <div><span className="dialog-icon"><ClipboardList size={18} /></span><div><h2 id="checklist-dialog-title">Survey workpaper</h2><p>{survey.name} · {survey.department} · {dateLabel(survey.date)}</p></div></div>
+          <button className="icon-button" type="button" aria-label="Close checklist" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="execution-summary">
+          <strong>{items.filter((item) => item.status === "Complete").length} / {items.length} checklist items complete</strong>
+          <span>Survey progress and status update from this workpaper.</span>
+        </div>
+        <form className="inline-create-form" onSubmit={submit}>
+          <label>Readiness domain<select value={domain} onChange={(event) => setDomain(event.target.value as SurveyChecklistItem["domain"])}>
+            {readinessDomains.map((item) => <option key={item}>{item}</option>)}
+            <option>Other / local priority</option>
+          </select></label>
+          <label>Locally approved review prompt<input required maxLength={500} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Write the work item using your approved source" /></label>
+          <button className="button-primary" type="submit"><Plus size={15} /> Add item</button>
+        </form>
+        <div className="workpaper-list">
+          {items.map((item) => <ChecklistItemEditor key={item.id} item={item} onSave={onUpdate} onDelete={onDelete} />)}
+          {items.length === 0 && <div className="empty-state">No checklist items yet. Add your locally verified prompts above.</div>}
+        </div>
+        <div className="dialog-warning"><TriangleAlert size={15} /><span>Domain names are organizational groupings, not standards. Use citations and prompt text your organization is authorized to use. Never record patient-identifying details.</span></div>
+      </section>
+    </div>
+  );
+}
+
+function ChecklistItemEditor({
+  item,
+  onSave,
+  onDelete,
+}: {
+  item: SurveyChecklistItem;
+  onSave: (id: string, updates: Pick<SurveyChecklistItem, "domain" | "prompt" | "status" | "owner" | "dueDate" | "sourceReference" | "policyReference" | "notes">) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
+}) {
+  const [domain, setDomain] = useState(item.domain);
+  const [prompt, setPrompt] = useState(item.prompt);
+  const [status, setStatus] = useState(item.status);
+  const [owner, setOwner] = useState(item.owner);
+  const [dueDate, setDueDate] = useState(item.dueDate);
+  const [sourceReference, setSourceReference] = useState(item.sourceReference);
+  const [policyReference, setPolicyReference] = useState(item.policyReference);
+  const [notes, setNotes] = useState(item.notes);
+  const [saved, setSaved] = useState(true);
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void onSave(item.id, { domain, prompt, status, owner, dueDate, sourceReference, policyReference, notes });
+    setSaved(true);
+  }
+
+  return (
+    <form className="workpaper-item" onChange={() => setSaved(false)} onSubmit={save}>
+      <div className="workpaper-item-heading"><span className="eyebrow">EDIT WORKPAPER ITEM</span><button className="icon-button danger-icon" type="button" aria-label={`Delete ${item.prompt}`} onClick={() => {
+        if (window.confirm("Remove this checklist item?")) void onDelete(item.id);
+      }}><Trash2 size={15} /></button></div>
+      <div className="field-grid">
+        <label>Readiness domain<select value={domain} onChange={(event) => setDomain(event.target.value as SurveyChecklistItem["domain"])}>{readinessDomains.map((value) => <option key={value}>{value}</option>)}<option>Other / local priority</option></select></label>
+        <label className="field-span">Approved review prompt<input required maxLength={500} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></label>
+        <label>Status<select value={status} onChange={(event) => setStatus(event.target.value as SurveyChecklistItem["status"])}><option>Not started</option><option>In progress</option><option>Needs follow-up</option><option>Complete</option></select></label>
+        <label>Owner / role<input maxLength={160} value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="Role, not patient name" /></label>
+        <label>Due date<input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
+        <label>Verified source reference<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Citation / section" /></label>
+        <label>Local policy reference<input maxLength={240} value={policyReference} onChange={(event) => setPolicyReference(event.target.value)} placeholder="Policy ID or title" /></label>
+        <label className="field-span">Process-only notes<textarea maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="No names, identifiers, or case details" /></label>
+      </div>
+      <div className="item-save-row"><span>{saved ? "Saved in this browser" : "Unsaved changes"}</span><button className="button-secondary" type="submit" disabled={saved}>Save item</button></div>
+    </form>
+  );
+}
+
+function TracerRunDialog({
+  tracer,
+  steps,
+  onClose,
+  onAdd,
+  onUpdate,
+  onDelete,
+  onUpdateStatus,
+}: {
+  tracer: Tracer;
+  steps: TracerStep[];
+  onClose: () => void;
+  onAdd: (step: Omit<TracerStep, "id" | "sequence">) => void | Promise<void>;
+  onUpdate: (id: string, updates: Pick<TracerStep, "stage" | "department" | "role" | "checkpoint" | "outcome" | "notes" | "sourceReference" | "policyReference">) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
+  onUpdateStatus: (id: string, status: Tracer["status"]) => void | Promise<void>;
+}) {
+  const [stage, setStage] = useState("");
+  const [department, setDepartment] = useState(tracer.department);
+  const [role, setRole] = useState("");
+  const [checkpoint, setCheckpoint] = useState("");
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void onAdd({
+      tracerId: tracer.id,
+      stage: stage.trim(),
+      department: department.trim(),
+      role: role.trim(),
+      checkpoint: checkpoint.trim(),
+      outcome: "Not assessed",
+      notes: "",
+      sourceReference: "",
+      policyReference: "",
+    });
+    setStage("");
+    setRole("");
+    setCheckpoint("");
+  }
+
+  const assessed = steps.length > 0 && steps.every((step) => step.outcome !== "Not assessed");
+
+  return (
+    <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="dialog execution-dialog" role="dialog" aria-modal="true" aria-labelledby="tracer-dialog-title">
+        <div className="dialog-header">
+          <div><span className="dialog-icon"><Activity size={18} /></span><div><h2 id="tracer-dialog-title">Tracer workpaper</h2><p>{tracer.name} · {tracer.department} · {dateLabel(tracer.date)}</p></div></div>
+          <button className="icon-button" type="button" aria-label="Close tracer" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="execution-summary">
+          <strong>{steps.length} documented checkpoints</strong>
+          <span>Complete requires at least one checkpoint with a recorded outcome.</span>
+          <select aria-label={`Tracer status for ${tracer.name}`} value={tracer.status} onChange={(event) => {
+            const status = event.target.value;
+            if (isTracerStatus(status)) void onUpdateStatus(tracer.id, status);
+          }}><option>Planned</option><option>In progress</option><option>Complete</option></select>
+        </div>
+        <form className="inline-create-form tracer-step-create" onSubmit={submit}>
+          <label>Journey stage<input required maxLength={100} value={stage} onChange={(event) => setStage(event.target.value)} placeholder="e.g. Handoff" /></label>
+          <label>Department<input required maxLength={120} value={department} onChange={(event) => setDepartment(event.target.value)} /></label>
+          <label>Staff role<input maxLength={120} value={role} onChange={(event) => setRole(event.target.value)} placeholder="Role only" /></label>
+          <label>Process checkpoint<input required maxLength={500} value={checkpoint} onChange={(event) => setCheckpoint(event.target.value)} placeholder="What process should be observed?" /></label>
+          <button className="button-primary" type="submit"><Plus size={15} /> Add checkpoint</button>
+        </form>
+        <div className="workpaper-list">
+          {[...steps].sort((a, b) => a.sequence - b.sequence).map((step) => <TracerStepEditor key={step.id} step={step} onSave={onUpdate} onDelete={onDelete} />)}
+          {steps.length === 0 && <div className="empty-state">No checkpoints documented. Add process stages for the tracer journey.</div>}
+        </div>
+        {!assessed && steps.length > 0 && <div className="dialog-warning"><TriangleAlert size={15} /><span>Record an outcome for each checkpoint before completing the tracer.</span></div>}
+        <div className="dialog-warning"><TriangleAlert size={15} /><span>Use role-based, process-only notes. Do not record patient identifiers or PHI. Escalate safety concerns through hospital procedures.</span></div>
+      </section>
+    </div>
+  );
+}
+
+function TracerStepEditor({
+  step,
+  onSave,
+  onDelete,
+}: {
+  step: TracerStep;
+  onSave: (id: string, updates: Pick<TracerStep, "stage" | "department" | "role" | "checkpoint" | "outcome" | "notes" | "sourceReference" | "policyReference">) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
+}) {
+  const [stage, setStage] = useState(step.stage);
+  const [department, setDepartment] = useState(step.department);
+  const [role, setRole] = useState(step.role);
+  const [checkpoint, setCheckpoint] = useState(step.checkpoint);
+  const [outcome, setOutcome] = useState(step.outcome);
+  const [notes, setNotes] = useState(step.notes);
+  const [sourceReference, setSourceReference] = useState(step.sourceReference);
+  const [policyReference, setPolicyReference] = useState(step.policyReference);
+  const [saved, setSaved] = useState(true);
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void onSave(step.id, { stage, department, role, checkpoint, outcome, notes, sourceReference, policyReference });
+    setSaved(true);
+  }
+
+  return (
+    <form className="workpaper-item" onChange={() => setSaved(false)} onSubmit={save}>
+      <div className="workpaper-item-heading"><span className="eyebrow">CHECKPOINT {step.sequence}</span><button className="icon-button danger-icon" type="button" aria-label={`Delete checkpoint ${step.sequence}`} onClick={() => {
+        if (window.confirm("Remove this tracer checkpoint?")) void onDelete(step.id);
+      }}><Trash2 size={15} /></button></div>
+      <div className="field-grid">
+        <label>Journey stage<input required maxLength={100} value={stage} onChange={(event) => setStage(event.target.value)} /></label>
+        <label>Department<input required maxLength={120} value={department} onChange={(event) => setDepartment(event.target.value)} /></label>
+        <label>Staff role<input maxLength={120} value={role} onChange={(event) => setRole(event.target.value)} /></label>
+        <label>Outcome<select value={outcome} onChange={(event) => setOutcome(event.target.value as TracerStep["outcome"])}><option>Not assessed</option><option>As expected</option><option>Opportunity</option><option>Safety concern</option></select></label>
+        <label className="field-span">Process checkpoint<input required maxLength={500} value={checkpoint} onChange={(event) => setCheckpoint(event.target.value)} /></label>
+        <label>Verified source reference<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Citation / section" /></label>
+        <label>Local policy reference<input maxLength={240} value={policyReference} onChange={(event) => setPolicyReference(event.target.value)} placeholder="Policy ID or title" /></label>
+        <label className="field-span">Process-only notes<textarea maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="No names, identifiers, or case details" /></label>
+      </div>
+      <div className="item-save-row"><span>{saved ? "Saved in this browser" : "Unsaved changes"}</span><button className="button-secondary" type="submit" disabled={saved}>Save checkpoint</button></div>
+    </form>
   );
 }
 
@@ -1073,7 +1493,7 @@ function CreateActionDialog({
           </select></label>
           <label>Finding summary<textarea required maxLength={240} value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="Describe the process gap without patient identifiers" /></label>
           <label>Corrective action<input required pattern=".*\S.*" maxLength={240} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Describe the corrective action" /></label>
-          <label>Department<select value={department} onChange={(event) => setDepartment(event.target.value)}><option>Inpatient psychiatry</option><option>Hospital-wide</option><option>Pharmacy</option><option>Emergency services</option><option>Med-surg</option></select></label>
+          <label>Facility type / service area<select value={department} onChange={(event) => setDepartment(event.target.value)}>{facilityAreaOptions.map((area) => <option key={area}>{area}</option>)}</select></label>
           <label>Owner or role<input required pattern=".*\S.*" maxLength={160} value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="e.g. Unit leadership" /></label>
           <label>Due date<input required type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
           <div className="dialog-warning"><TriangleAlert size={15} /><span>Do not include patient names, identifiers, or PHI in findings or actions.</span></div>
@@ -1098,6 +1518,8 @@ function CreateCrosswalkDialog({
     effectiveDate: string,
     accreditationSource: string,
     accreditationAuthorized: boolean,
+    internalPolicyReference: string,
+    nextReviewDate: string,
   ) => void;
 }) {
   const [topic, setTopic] = useState("");
@@ -1108,6 +1530,8 @@ function CreateCrosswalkDialog({
   const [effectiveDate, setEffectiveDate] = useState("");
   const [accreditationSource, setAccreditationSource] = useState("");
   const [accreditationAuthorized, setAccreditationAuthorized] = useState(false);
+  const [internalPolicyReference, setInternalPolicyReference] = useState("");
+  const [nextReviewDate, setNextReviewDate] = useState("");
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1120,6 +1544,8 @@ function CreateCrosswalkDialog({
       effectiveDate,
       accreditationSource.trim(),
       accreditationAuthorized,
+      internalPolicyReference.trim(),
+      nextReviewDate,
     );
   }
 
@@ -1132,11 +1558,13 @@ function CreateCrosswalkDialog({
         </div>
         <form onSubmit={submit}>
           <label>Topic<input required pattern=".*\S.*" maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="e.g. Emergency preparedness" /></label>
-          <label>Department<select value={department} onChange={(event) => setDepartment(event.target.value)}><option>Hospital-wide</option><option>Inpatient psychiatry</option><option>Pharmacy</option><option>Emergency services</option><option>Med-surg</option></select></label>
+          <label>Facility type / service area<select value={department} onChange={(event) => setDepartment(event.target.value)}>{facilityAreaOptions.map((area) => <option key={area}>{area}</option>)}</select></label>
           <label>CMS citation/reference<input required pattern=".*\S.*" maxLength={120} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Source title and section/reference" /></label>
           <label>Public source URL<input required type="url" pattern="https://.*" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://www.cms.gov/..." /></label>
           <label>Revision or version<input maxLength={80} value={revision} onChange={(event) => setRevision(event.target.value)} placeholder="Publication/revision identifier" /></label>
           <label>Effective or revision date<input type="date" value={effectiveDate} onChange={(event) => setEffectiveDate(event.target.value)} /></label>
+          <label>Local policy / procedure reference<input maxLength={240} value={internalPolicyReference} onChange={(event) => setInternalPolicyReference(event.target.value)} placeholder="Internal document ID or title; do not upload policy text" /></label>
+          <label>Next source review date<input type="date" value={nextReviewDate} onChange={(event) => setNextReviewDate(event.target.value)} /></label>
           <label>Authorized accreditation source reference (optional)<input maxLength={120} value={accreditationSource} onChange={(event) => setAccreditationSource(event.target.value)} placeholder="Customer-provided or licensed reference only" /></label>
           {accreditationSource.trim() && (
             <label className="authorization-confirmation">

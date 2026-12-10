@@ -1,10 +1,15 @@
+import { readinessDomains } from "./types";
 import type {
   ActionStatus,
   CorrectiveAction,
   CrosswalkEntry,
+  CrosswalkReviewStatus,
+  ReadinessDomain,
   Survey,
   SurveyStatus,
+  SurveyChecklistItem,
   Tracer,
+  TracerStep,
 } from "./types";
 
 export interface ReadinessSnapshot {
@@ -12,6 +17,8 @@ export interface ReadinessSnapshot {
   tracers: Tracer[];
   actions: CorrectiveAction[];
   crosswalk: CrosswalkEntry[];
+  checklistItems: SurveyChecklistItem[];
+  tracerSteps: TracerStep[];
 }
 
 const storageKey = "readyrounds.personal.v1";
@@ -152,6 +159,12 @@ function parseCrosswalk(value: unknown): CrosswalkEntry {
   if (effectiveDate && !isDateOnly(effectiveDate)) {
     throw new Error("The backup contains an invalid source effective date.");
   }
+  const nextReviewDate = optionalString(value.nextReviewDate, "next review date", 10);
+  if (nextReviewDate && !isDateOnly(nextReviewDate)) {
+    throw new Error("The backup contains an invalid next review date.");
+  }
+  const internalPolicyReference = optionalString(value.internalPolicyReference, "internal policy reference", 240);
+  const revision = optionalString(value.revision, "source revision", 80);
   return {
     id: requiredString(value.id, "source mapping ID", 80),
     topic: requiredString(value.topic, "mapping topic", 160),
@@ -159,13 +172,69 @@ function parseCrosswalk(value: unknown): CrosswalkEntry {
     cmsSource: requiredString(value.cmsSource, "CMS citation", 120),
     accreditationSource: requiredString(value.accreditationSource, "accreditation source", 240),
     reviewStatus,
-    ...(optionalString(value.revision, "source revision", 80) ? { revision: value.revision as string } : {}),
+    ...(revision ? { revision } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
     ...(effectiveDate ? { effectiveDate } : {}),
+    ...(internalPolicyReference ? { internalPolicyReference } : {}),
+    ...(nextReviewDate ? { nextReviewDate } : {}),
   };
 }
 
-function parseSnapshot(value: unknown): ReadinessSnapshot {
+function parseChecklistItem(value: unknown): SurveyChecklistItem {
+  if (!isRecord(value)) throw new Error("The backup contains an invalid checklist item.");
+  const status = value.status;
+  const domain = value.domain;
+  const dueDate = optionalString(value.dueDate, "checklist due date", 10) ?? "";
+  if (
+    (status !== "Not started" && status !== "In progress" && status !== "Complete" && status !== "Needs follow-up")
+    || typeof domain !== "string"
+    || (!readinessDomains.some((item) => item === domain) && domain !== "Other / local priority")
+    || dueDate && !isDateOnly(dueDate)
+  ) {
+    throw new Error("The backup contains an invalid checklist domain, status, or due date.");
+  }
+  return {
+    id: requiredString(value.id, "checklist item ID", 80),
+    surveyId: requiredString(value.surveyId, "checklist survey ID", 80),
+    domain: domain as ReadinessDomain,
+    prompt: requiredString(value.prompt, "checklist prompt", 500),
+    status,
+    owner: optionalString(value.owner, "checklist owner", 160) ?? "",
+    dueDate,
+    sourceReference: optionalString(value.sourceReference, "checklist source reference", 240) ?? "",
+    policyReference: optionalString(value.policyReference, "checklist policy reference", 240) ?? "",
+    notes: optionalString(value.notes, "checklist notes", 1000) ?? "",
+  };
+}
+
+function parseTracerStep(value: unknown): TracerStep {
+  if (!isRecord(value)) throw new Error("The backup contains an invalid tracer observation.");
+  const outcome = value.outcome;
+  const sequence = value.sequence;
+  if (
+    (outcome !== "Not assessed" && outcome !== "As expected" && outcome !== "Opportunity" && outcome !== "Safety concern")
+    || typeof sequence !== "number"
+    || !Number.isInteger(sequence)
+    || sequence < 1
+  ) {
+    throw new Error("The backup contains an invalid tracer outcome or sequence.");
+  }
+  return {
+    id: requiredString(value.id, "tracer observation ID", 80),
+    tracerId: requiredString(value.tracerId, "tracer ID", 80),
+    sequence,
+    stage: requiredString(value.stage, "tracer stage", 100),
+    department: requiredString(value.department, "observation department", 120),
+    role: optionalString(value.role, "observation role", 120) ?? "",
+    checkpoint: requiredString(value.checkpoint, "tracer checkpoint", 500),
+    outcome,
+    notes: optionalString(value.notes, "tracer notes", 1000) ?? "",
+    sourceReference: optionalString(value.sourceReference, "tracer source reference", 240) ?? "",
+    policyReference: optionalString(value.policyReference, "tracer policy reference", 240) ?? "",
+  };
+}
+
+function parseSnapshot(value: unknown, version: number): ReadinessSnapshot {
   if (!isRecord(value)) throw new Error("The backup does not contain ReadyRounds data.");
   const keys = ["surveys", "tracers", "actions", "crosswalk"] as const;
   if (keys.some((key) => !Array.isArray(value[key]))) {
@@ -176,7 +245,24 @@ function parseSnapshot(value: unknown): ReadinessSnapshot {
     tracers: (value.tracers as unknown[]).map(parseTracer),
     actions: (value.actions as unknown[]).map(parseAction),
     crosswalk: (value.crosswalk as unknown[]).map(parseCrosswalk),
+    checklistItems: version >= 2 && Array.isArray(value.checklistItems)
+      ? value.checklistItems.map(parseChecklistItem)
+      : [],
+    tracerSteps: version >= 2 && Array.isArray(value.tracerSteps)
+      ? value.tracerSteps.map(parseTracerStep)
+      : [],
   };
+  if (version >= 2 && (!Array.isArray(value.checklistItems) || !Array.isArray(value.tracerSteps))) {
+    throw new Error("The backup is missing checklist or tracer observation records.");
+  }
+  const surveyIds = new Set(snapshot.surveys.map((survey) => survey.id));
+  const tracerIds = new Set(snapshot.tracers.map((tracer) => tracer.id));
+  if (
+    snapshot.checklistItems.some((item) => !surveyIds.has(item.surveyId))
+    || snapshot.tracerSteps.some((step) => !tracerIds.has(step.tracerId))
+  ) {
+    throw new Error("The backup contains checklist or tracer observations without a matching activity.");
+  }
   for (const records of Object.values(snapshot)) {
     const ids = records.map((record) => record.id);
     if (new Set(ids).size !== ids.length) {
@@ -197,15 +283,22 @@ function decodeBackup(contents: string): ReadinessSnapshot {
   if (
     !isRecord(value)
     || value.format !== backupFormat
-    || value.version !== 1
+    || (value.version !== 1 && value.version !== 2)
   ) {
     throw new Error("This is not a supported ReadyRounds backup file.");
   }
-  return parseSnapshot(value.data);
+  return parseSnapshot(value.data, value.version);
 }
 
 function emptySnapshot(): ReadinessSnapshot {
-  return { surveys: [], tracers: [], actions: [], crosswalk: [] };
+  return {
+    surveys: [],
+    tracers: [],
+    actions: [],
+    crosswalk: [],
+    checklistItems: [],
+    tracerSteps: [],
+  };
 }
 
 function readSnapshot(): ReadinessSnapshot {
@@ -216,7 +309,7 @@ function readSnapshot(): ReadinessSnapshot {
 function saveSnapshot(snapshot: ReadinessSnapshot): void {
   const backup = {
     format: backupFormat,
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     data: snapshot,
   };
@@ -236,6 +329,24 @@ function newId(): string {
 
 function requireDate(value: string, field: string): void {
   if (!isDateOnly(value)) throw new Error(`Enter a valid ${field}.`);
+}
+
+function updateSurveyProgressFromChecklist(snapshot: ReadinessSnapshot, surveyId: string): void {
+  const items = snapshot.checklistItems.filter((item) => item.surveyId === surveyId);
+  const survey = snapshot.surveys.find((item) => item.id === surveyId);
+  if (!survey) throw new Error("Survey not found in this browser.");
+  if (items.length === 0) {
+    survey.status = "Scheduled";
+    survey.progress = 0;
+    return;
+  }
+  const completed = items.filter((item) => item.status === "Complete").length;
+  survey.progress = Math.round((completed / items.length) * 100);
+  survey.status = completed === items.length
+    ? "Complete"
+    : items.some((item) => item.status === "In progress" || item.status === "Needs follow-up")
+      ? "In progress"
+      : "Scheduled";
 }
 
 export function createLocalReadinessStore() {
@@ -275,7 +386,60 @@ export function createLocalReadinessStore() {
       saveSnapshot(snapshot);
     },
 
-    async createTracer(name: string, department: string, date: string): Promise<Tracer> {
+    async createChecklistItem(input: Omit<SurveyChecklistItem, "id">): Promise<SurveyChecklistItem> {
+      const snapshot = readSnapshot();
+      if (!snapshot.surveys.some((survey) => survey.id === input.surveyId)) {
+        throw new Error("Survey not found in this browser.");
+      }
+      if (input.dueDate) requireDate(input.dueDate, "checklist due date");
+      const checklistItem: SurveyChecklistItem = {
+        ...input,
+        id: newId(),
+        prompt: requiredString(input.prompt, "checklist prompt", 500).trim(),
+        owner: input.owner.trim(),
+        sourceReference: input.sourceReference.trim(),
+        policyReference: input.policyReference.trim(),
+        notes: input.notes.trim(),
+      };
+      snapshot.checklistItems = [...snapshot.checklistItems, checklistItem];
+      updateSurveyProgressFromChecklist(snapshot, input.surveyId);
+      saveSnapshot(snapshot);
+      return checklistItem;
+    },
+
+    async updateChecklistItem(
+      id: string,
+      updates: Pick<SurveyChecklistItem, "domain" | "prompt" | "status" | "owner" | "dueDate" | "sourceReference" | "policyReference" | "notes">,
+    ): Promise<void> {
+      if (updates.dueDate) requireDate(updates.dueDate, "checklist due date");
+      const snapshot = readSnapshot();
+      const item = snapshot.checklistItems.find((candidate) => candidate.id === id);
+      if (!item) throw new Error("Checklist item not found in this browser.");
+      if (!readinessDomains.some((domain) => domain === updates.domain) && updates.domain !== "Other / local priority") {
+        throw new Error("Choose a supported readiness domain.");
+      }
+      requiredString(updates.prompt, "checklist prompt", 500);
+      Object.assign(item, updates, {
+        prompt: updates.prompt.trim(),
+        owner: updates.owner.trim(),
+        sourceReference: updates.sourceReference.trim(),
+        policyReference: updates.policyReference.trim(),
+        notes: updates.notes.trim(),
+      });
+      updateSurveyProgressFromChecklist(snapshot, item.surveyId);
+      saveSnapshot(snapshot);
+    },
+
+    async deleteChecklistItem(id: string): Promise<void> {
+      const snapshot = readSnapshot();
+      const item = snapshot.checklistItems.find((candidate) => candidate.id === id);
+      if (!item) throw new Error("Checklist item not found in this browser.");
+      snapshot.checklistItems = snapshot.checklistItems.filter((candidate) => candidate.id !== id);
+      updateSurveyProgressFromChecklist(snapshot, item.surveyId);
+      saveSnapshot(snapshot);
+    },
+
+    async createTracer(name: string, department: string, date: string, kind: Tracer["kind"]): Promise<Tracer> {
       requireDate(date, "tracer date");
       const tracer: Tracer = {
         id: newId(),
@@ -283,7 +447,7 @@ export function createLocalReadinessStore() {
         department: requiredString(department, "tracer department", 120).trim(),
         date,
         status: "Planned",
-        kind: "Care journey",
+        kind,
       };
       const snapshot = readSnapshot();
       snapshot.tracers = [tracer, ...snapshot.tracers];
@@ -295,7 +459,73 @@ export function createLocalReadinessStore() {
       const snapshot = readSnapshot();
       const tracer = snapshot.tracers.find((item) => item.id === id);
       if (!tracer) throw new Error("Tracer not found in this browser.");
+      if (status === "Complete") {
+        const steps = snapshot.tracerSteps.filter((step) => step.tracerId === id);
+        if (steps.length === 0 || steps.some((step) => step.outcome === "Not assessed")) {
+          throw new Error("Record an outcome for at least one tracer checkpoint before completing the tracer.");
+        }
+      }
       tracer.status = status;
+      saveSnapshot(snapshot);
+    },
+
+    async addTracerStep(input: Omit<TracerStep, "id" | "sequence">): Promise<TracerStep> {
+      const snapshot = readSnapshot();
+      if (!snapshot.tracers.some((tracer) => tracer.id === input.tracerId)) {
+        throw new Error("Tracer not found in this browser.");
+      }
+      const sequence = snapshot.tracerSteps
+        .filter((step) => step.tracerId === input.tracerId)
+        .reduce((max, step) => Math.max(max, step.sequence), 0) + 1;
+      const step: TracerStep = {
+        ...input,
+        id: newId(),
+        sequence,
+        stage: requiredString(input.stage, "tracer stage", 100).trim(),
+        department: requiredString(input.department, "observation department", 120).trim(),
+        role: input.role.trim(),
+        checkpoint: requiredString(input.checkpoint, "tracer checkpoint", 500).trim(),
+        notes: input.notes.trim(),
+        sourceReference: input.sourceReference.trim(),
+        policyReference: input.policyReference.trim(),
+      };
+      snapshot.tracerSteps = [...snapshot.tracerSteps, step];
+      saveSnapshot(snapshot);
+      return step;
+    },
+
+    async updateTracerStep(id: string, updates: Pick<TracerStep, "stage" | "department" | "role" | "checkpoint" | "outcome" | "notes" | "sourceReference" | "policyReference">): Promise<void> {
+      const snapshot = readSnapshot();
+      const step = snapshot.tracerSteps.find((item) => item.id === id);
+      if (!step) throw new Error("Tracer observation not found in this browser.");
+      Object.assign(step, {
+        ...updates,
+        stage: requiredString(updates.stage, "tracer stage", 100).trim(),
+        department: requiredString(updates.department, "observation department", 120).trim(),
+        role: updates.role.trim(),
+        checkpoint: requiredString(updates.checkpoint, "tracer checkpoint", 500).trim(),
+        notes: updates.notes.trim(),
+        sourceReference: updates.sourceReference.trim(),
+        policyReference: updates.policyReference.trim(),
+      });
+      if (step.outcome === "Not assessed") {
+        const tracer = snapshot.tracers.find((item) => item.id === step.tracerId);
+        if (tracer?.status === "Complete") tracer.status = "In progress";
+      }
+      saveSnapshot(snapshot);
+    },
+
+    async deleteTracerStep(id: string): Promise<void> {
+      const snapshot = readSnapshot();
+      const step = snapshot.tracerSteps.find((item) => item.id === id);
+      if (!step) throw new Error("Tracer observation not found in this browser.");
+      snapshot.tracerSteps = snapshot.tracerSteps.filter((item) => item.id !== id);
+      snapshot.tracerSteps
+        .filter((item) => item.tracerId === step.tracerId)
+        .sort((a, b) => a.sequence - b.sequence)
+        .forEach((item, index) => { item.sequence = index + 1; });
+      const tracer = snapshot.tracers.find((item) => item.id === step.tracerId);
+      if (tracer?.status === "Complete") tracer.status = "In progress";
       saveSnapshot(snapshot);
     },
 
@@ -363,10 +593,13 @@ export function createLocalReadinessStore() {
       effectiveDate: string,
       accreditationSource: string,
       accreditationAuthorized: boolean,
+      internalPolicyReference: string,
+      nextReviewDate: string,
     ): Promise<CrosswalkEntry> {
       const url = new URL(sourceUrl);
       if (url.protocol !== "https:") throw new Error("Source URLs must use HTTPS.");
       if (effectiveDate) requireDate(effectiveDate, "effective date");
+      if (nextReviewDate) requireDate(nextReviewDate, "next review date");
       if (accreditationSource.trim() && !accreditationAuthorized) {
         throw new Error("Confirm authorization before saving an accreditation source reference.");
       }
@@ -380,6 +613,10 @@ export function createLocalReadinessStore() {
         ...(revision.trim() ? { revision: requiredString(revision, "source revision", 80).trim() } : {}),
         sourceUrl: url.href,
         ...(effectiveDate ? { effectiveDate } : {}),
+        ...(internalPolicyReference.trim()
+          ? { internalPolicyReference: requiredString(internalPolicyReference, "internal policy reference", 240).trim() }
+          : {}),
+        ...(nextReviewDate ? { nextReviewDate } : {}),
       };
       const snapshot = readSnapshot();
       snapshot.crosswalk = [entry, ...snapshot.crosswalk];
@@ -387,10 +624,24 @@ export function createLocalReadinessStore() {
       return entry;
     },
 
+    async updateCrosswalk(
+      id: string,
+      reviewStatus: CrosswalkReviewStatus,
+      nextReviewDate: string,
+    ): Promise<void> {
+      if (nextReviewDate) requireDate(nextReviewDate, "next review date");
+      const snapshot = readSnapshot();
+      const entry = snapshot.crosswalk.find((item) => item.id === id);
+      if (!entry) throw new Error("Source mapping not found in this browser.");
+      entry.reviewStatus = reviewStatus;
+      entry.nextReviewDate = nextReviewDate || undefined;
+      saveSnapshot(snapshot);
+    },
+
     exportBackup(): string {
       return JSON.stringify({
         format: backupFormat,
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         data: readSnapshot(),
       }, null, 2);
