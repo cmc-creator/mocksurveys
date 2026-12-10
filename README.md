@@ -10,7 +10,9 @@ Use only a device and browser profile you control. Do not enter patient identifi
 
 The app supports editable per-survey workpapers (domain, prompt, owner, due date, source and policy references, notes, and checklist-driven progress), structured tracer journey checkpoints and outcomes, corrective-action follow-up, and crosswalk source-review dates on the calendar. Workpapers start empty: populate them from current, organization-approved sources and policies. Domain names are organizational groupings, not standards or a claim of exhaustive coverage.
 
-The app does not bundle Joint Commission standards or authoritative CMS requirement text, upload evidence, or provide a server-side audit log. Public access to a standard does not by itself grant permission to reproduce or redistribute its full text; use authorized references or enter short citations and links. The app does not determine or guarantee compliance. Validate content and readiness decisions with qualified hospital staff.
+The CMS standards catalog includes the text of 42 CFR Part 482 captured from the current eCFR on 2026-12-10, with section and paragraph citations and links to the official source. It covers the full hospital Conditions of Participation part, including psychiatric hospital and hospital outpatient provisions; specialty provisions may not apply to every facility. The catalog is a dated snapshot, not CMS interpretive guidance or a compliance determination. Recheck eCFR for later amendments and validate applicability with qualified hospital staff.
+
+No Joint Commission standards text is bundled. Joint Commission content is proprietary; only use it when the organization has the right to use it, and do not commit licensed content to this public repository. The app does not upload evidence or provide a server-side audit log. Validate mappings and readiness decisions with qualified hospital staff.
 
 ## Run locally
 

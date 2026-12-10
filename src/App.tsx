@@ -47,11 +47,13 @@ type Page =
   | "surveys"
   | "tracers"
   | "crosswalks"
+  | "cmsStandards"
   | "actions"
   | "calendar"
   | "psychiatry";
 
 type Theme = "light" | "dark";
+type CmsCatalog = typeof import("./data/cmsHospitalCoPs.json");
 const themeStorageKey = "readyrounds.theme";
 
 const facilityAreaOptions = [
@@ -77,6 +79,7 @@ const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = 
   { id: "surveys", label: "Mock surveys", icon: ClipboardCheck },
   { id: "tracers", label: "Tracers", icon: Activity },
   { id: "crosswalks", label: "CMS crosswalks", icon: FileCheck2 },
+  { id: "cmsStandards", label: "CMS standards", icon: FileText },
   { id: "actions", label: "Corrective actions", icon: ListChecks },
   { id: "calendar", label: "Readiness calendar", icon: CalendarDays },
 ];
@@ -94,6 +97,8 @@ function App() {
     window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
   ));
   const [page, setPage] = useState<Page>("overview");
+  const [cmsCatalog, setCmsCatalog] = useState<CmsCatalog | null>(null);
+  const [cmsCatalogError, setCmsCatalogError] = useState<string | null>(null);
   const [surveys, setSurveys] = useState<Survey[]>([]);
   const [tracers, setTracers] = useState<Tracer[]>([]);
   const [actions, setActions] = useState<CorrectiveAction[]>([]);
@@ -123,6 +128,25 @@ function App() {
   useEffect(() => {
     document.documentElement.style.colorScheme = theme;
   }, [theme]);
+
+  useEffect(() => {
+    if (page !== "cmsStandards" || cmsCatalog || cmsCatalogError) return;
+    let active = true;
+    void import("./data/cmsHospitalCoPs.json")
+      .then(({ default: catalog }) => {
+        if (active) setCmsCatalog(catalog);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setCmsCatalogError(cause instanceof Error
+            ? `The CMS catalog could not be loaded: ${cause.message}`
+            : "The CMS catalog could not be loaded.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [cmsCatalog, cmsCatalogError, page]);
 
   useEffect(() => {
     let active = true;
@@ -579,6 +603,22 @@ function App() {
                 />
               )}
               {page === "crosswalks" && <CrosswalkPage entries={crosswalk} onCreate={() => setShowCrosswalkDialog(true)} onUpdate={updateCrosswalk} />}
+              {page === "cmsStandards" && (
+                cmsCatalog
+                  ? <CmsStandardsPage catalog={cmsCatalog} />
+                  : (
+                    <div className="workspace-state" role={cmsCatalogError ? "alert" : "status"}>
+                      {cmsCatalogError ? (
+                        <>
+                          <TriangleAlert size={22} />
+                          <h1>CMS catalog unavailable</h1>
+                          <p>{cmsCatalogError}</p>
+                          <button className="button-primary" type="button" onClick={() => setCmsCatalogError(null)}>Retry</button>
+                        </>
+                      ) : <p>Loading the CMS catalog…</p>}
+                    </div>
+                  )
+              )}
               {page === "actions" && (
                 <ActionsPage
                   actions={actions}
@@ -945,7 +985,7 @@ function CrosswalkPage({
   return (
     <>
       <PageHeading eyebrow="SOURCE MAPPING" title="CMS crosswalks" description="Map current source citations to local policy and schedule recurring reviews." action={{ label: "Add source mapping", onClick: onCreate }} />
-      <div className="source-notice"><FileText size={18} /><p><strong>Source-controlled content.</strong> No authoritative requirement text is included. Add citations from current public CMS sources and use accreditation content only when your organization has permission to use it.</p></div>
+      <div className="source-notice"><FileText size={18} /><p><strong>Map to the source catalog.</strong> Browse the CMS Hospital Conditions of Participation in CMS standards. Joint Commission content is not bundled; use only authorized references or content imported locally.</p></div>
       <div className="panel table-panel">
         <div className="table-toolbar"><div><strong className="table-title">Requirement mappings</strong><span className="toolbar-subtitle">Source and review status</span></div><button className="button-secondary" type="button"><Filter size={16} /> Filter <ChevronDown size={14} /></button></div>
         <div className="table-wrap">
@@ -978,6 +1018,122 @@ function CrosswalkPage({
       </div>
     </>
   );
+}
+
+function CmsStandardsPage({ catalog }: { catalog: CmsCatalog }) {
+  const [query, setQuery] = useState("");
+  const [subpart, setSubpart] = useState("");
+  const filteredSections = useMemo(() => {
+    const searchText = query.trim().toLocaleLowerCase();
+    return catalog.sections.filter((section) => (
+      (!subpart || cmsSubpart(section.citation) === subpart)
+      && (!searchText || `${section.citation} ${section.title} ${section.paragraphs
+        .map((paragraph) => `${paragraph.citation} ${paragraph.text}`)
+        .join(" ")}`.toLocaleLowerCase().includes(searchText))
+    ));
+  }, [catalog, query, subpart]);
+  const displayedParagraphs = filteredSections.reduce((count, section) => count + cmsParagraphCount(section), 0);
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="FEDERAL REGULATIONS"
+        title="CMS Hospital Conditions of Participation"
+        description="Browse 42 CFR Part 482, including psychiatric hospital and hospital outpatient provisions."
+      />
+      <div className="source-notice cms-source-notice">
+        <FileText size={18} />
+        <p>
+          <strong>Official source text.</strong> Captured from the current eCFR on {catalog.retrievedAt}.
+          This catalog includes {catalog.sections.length} sections and {catalog.sections
+            .reduce((count, section) => count + cmsParagraphCount(section), 0)} regulatory paragraphs.
+          It is not CMS surveyor interpretive guidance; determine applicability with your compliance team and
+          check the official source for later amendments.{" "}
+          <a href={catalog.sourceUrl} target="_blank" rel="noreferrer">Open current eCFR Part 482</a>
+        </p>
+      </div>
+      <section className="panel cms-catalog-panel" aria-label="CMS Hospital Conditions of Participation catalog">
+        <div className="table-toolbar cms-catalog-toolbar">
+          <div>
+            <strong className="table-title">42 CFR Part 482</strong>
+            <span className="toolbar-subtitle">Search citations, provisions, and regulatory text</span>
+          </div>
+          <div className="cms-catalog-filters">
+            <label>
+              <span className="visually-hidden">Search CMS standards</span>
+              <input
+                type="search"
+                aria-label="Search CMS standards"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search title or requirement"
+              />
+            </label>
+            <label>
+              <span className="visually-hidden">Filter by CMS subpart</span>
+              <select aria-label="Filter by CMS subpart" value={subpart} onChange={(event) => setSubpart(event.target.value)}>
+                <option value="">All subparts</option>
+                <option value="A">Subpart A · General Provisions</option>
+                <option value="B">Subpart B · Administration</option>
+                <option value="C">Subpart C · Basic Hospital Functions</option>
+                <option value="D">Subpart D · Optional Hospital Services</option>
+                <option value="E">Subpart E · Specialty Hospitals</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div className="cms-standard-list">
+          {filteredSections.map((section) => (
+            <details className="cms-standard-section" key={section.citation}>
+              <summary>
+                <span className="cms-standard-summary">
+                  <span className="cms-standard-citation">{section.citation}</span>
+                  <strong>{section.title}</strong>
+                  <span className="cms-standard-count">{cmsParagraphCount(section)} provisions</span>
+                </span>
+                <ChevronDown size={17} aria-hidden="true" />
+              </summary>
+              <div className="cms-standard-body">
+                <a className="cms-source-link" href={section.sourceUrl} target="_blank" rel="noreferrer">
+                  View current text and amendment history at eCFR
+                </a>
+                {section.paragraphs.filter((paragraph) => !section.amendmentNotes.includes(paragraph.text)).map((paragraph, index) => (
+                  <div className="cms-standard-paragraph" key={`${paragraph.citation}-${index}`}>
+                    {paragraph.citation && <strong>{paragraph.citation}</strong>}
+                    <p>{paragraph.text}</p>
+                  </div>
+                ))}
+                {section.amendmentNotes.length > 0 && (
+                  <div className="cms-amendment-notes">
+                    <strong>Amendment history</strong>
+                    {section.amendmentNotes.map((note) => <p key={note}>{note}</p>)}
+                  </div>
+                )}
+              </div>
+            </details>
+          ))}
+          {filteredSections.length === 0 && <div className="empty-state">No CMS provisions match this search.</div>}
+        </div>
+        <div className="table-footnote">
+          <span>{filteredSections.length} of {catalog.sections.length} sections · {displayedParagraphs} provisions</span>
+          <span>Part 482 includes specialty requirements that may not apply to every hospital.</span>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function cmsSubpart(citation: string): string {
+  const sectionNumber = Number(citation.match(/482\.(\d+)/)?.[1] ?? 0);
+  if (sectionNumber <= 2) return "A";
+  if (sectionNumber <= 15) return "B";
+  if (sectionNumber <= 45) return "C";
+  if (sectionNumber <= 59) return "D";
+  return "E";
+}
+
+function cmsParagraphCount(section: CmsCatalog["sections"][number]): number {
+  return section.paragraphs.filter((paragraph) => !section.amendmentNotes.includes(paragraph.text)).length;
 }
 
 function ActionsPage({
