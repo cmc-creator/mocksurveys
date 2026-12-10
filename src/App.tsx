@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Download,
+  ExternalLink,
   FileCheck2,
   FileText,
   Filter,
@@ -55,6 +56,7 @@ type Page =
 type Theme = "light" | "dark";
 type CmsCatalog = typeof import("./data/cmsHospitalCoPs.json");
 const themeStorageKey = "readyrounds.theme";
+const jointCommissionEditionUrl = "https://edition.jcrinc.com/";
 
 const facilityAreaOptions = [
   "Hospital-wide",
@@ -985,12 +987,12 @@ function CrosswalkPage({
   return (
     <>
       <PageHeading eyebrow="SOURCE MAPPING" title="CMS crosswalks" description="Map current source citations to local policy and schedule recurring reviews." action={{ label: "Add source mapping", onClick: onCreate }} />
-      <div className="source-notice"><FileText size={18} /><p><strong>Map to the source catalog.</strong> Browse the CMS Hospital Conditions of Participation in CMS standards. Joint Commission content is not bundled; use only authorized references or content imported locally.</p></div>
+      <div className="source-notice"><FileText size={18} /><p><strong>Map to the source catalog.</strong> Browse CMS regulations in CMS standards and use TJC citation codes to find the current wording in Edition. ReadyRounds stores citations, not Joint Commission standards text. <a className="edition-link" href={jointCommissionEditionUrl} target="_blank" rel="noreferrer">Open Joint Commission Edition <ExternalLink size={12} /></a></p></div>
       <div className="panel table-panel">
         <div className="table-toolbar"><div><strong className="table-title">Requirement mappings</strong><span className="toolbar-subtitle">Source and review status</span></div><button className="button-secondary" type="button"><Filter size={16} /> Filter <ChevronDown size={14} /></button></div>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Topic</th><th>Department</th><th>CMS source</th><th>Accreditation / local reference</th><th>Review status</th><th>Next review</th></tr></thead>
+            <thead><tr><th>Topic</th><th>Department</th><th>CMS source</th><th>TJC citation / local reference</th><th>Review status</th><th>Next review</th></tr></thead>
             <tbody>{entries.map((entry) => (
               <tr key={entry.id}>
                 <td><div className="table-primary"><span className="table-icon source-icon"><FileText size={16} /></span><strong>{entry.topic}</strong></div></td>
@@ -1004,7 +1006,7 @@ function CrosswalkPage({
                     </>
                   ) : entry.cmsSource}
                 </td>
-                <td className="source-cell">{entry.accreditationSource}{entry.internalPolicyReference && <small>Local policy: {entry.internalPolicyReference}</small>}</td>
+                <td className="source-cell">{entry.accreditationSource}{entry.accreditationSource !== "Not mapped" && <a className="edition-link" href={jointCommissionEditionUrl} target="_blank" rel="noreferrer">Open in Edition <ExternalLink size={12} /></a>}{entry.internalPolicyReference && <small>Local policy: {entry.internalPolicyReference}</small>}</td>
                 <td><select aria-label={`Review status for ${entry.topic}`} value={entry.reviewStatus} onChange={(event) => {
                   const status = event.target.value;
                   if (isCrosswalkReviewStatus(status)) onUpdate(entry.id, status, entry.nextReviewDate ?? "");
@@ -1453,7 +1455,7 @@ function ChecklistItemEditor({
         <label>Status<select value={status} onChange={(event) => setStatus(event.target.value as SurveyChecklistItem["status"])}><option>Not started</option><option>In progress</option><option>Needs follow-up</option><option>Complete</option></select></label>
         <label>Owner / role<input maxLength={160} value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="Role, not patient name" /></label>
         <label>Due date<input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
-        <label>Verified source reference<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Citation / section" /></label>
+        <label className="source-reference-field">TJC / CMS citation<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Standard / EP code or CMS citation" /><a className="edition-link" href={jointCommissionEditionUrl} target="_blank" rel="noreferrer">Open Joint Commission Edition <ExternalLink size={12} /></a></label>
         <label>Local policy reference<input maxLength={240} value={policyReference} onChange={(event) => setPolicyReference(event.target.value)} placeholder="Policy ID or title" /></label>
         <label className="field-span">Process-only notes<textarea maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="No names, identifiers, or case details" /></label>
       </div>
@@ -1573,7 +1575,7 @@ function TracerStepEditor({
         <label>Staff role<input maxLength={120} value={role} onChange={(event) => setRole(event.target.value)} /></label>
         <label>Outcome<select value={outcome} onChange={(event) => setOutcome(event.target.value as TracerStep["outcome"])}><option>Not assessed</option><option>As expected</option><option>Opportunity</option><option>Safety concern</option></select></label>
         <label className="field-span">Process checkpoint<input required maxLength={500} value={checkpoint} onChange={(event) => setCheckpoint(event.target.value)} /></label>
-        <label>Verified source reference<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Citation / section" /></label>
+        <label className="source-reference-field">TJC / CMS citation<input maxLength={240} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Standard / EP code or CMS citation" /><a className="edition-link" href={jointCommissionEditionUrl} target="_blank" rel="noreferrer">Open Joint Commission Edition <ExternalLink size={12} /></a></label>
         <label>Local policy reference<input maxLength={240} value={policyReference} onChange={(event) => setPolicyReference(event.target.value)} placeholder="Policy ID or title" /></label>
         <label className="field-span">Process-only notes<textarea maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="No names, identifiers, or case details" /></label>
       </div>
@@ -1721,7 +1723,7 @@ function CreateCrosswalkDialog({
           <label>Effective or revision date<input type="date" value={effectiveDate} onChange={(event) => setEffectiveDate(event.target.value)} /></label>
           <label>Local policy / procedure reference<input maxLength={240} value={internalPolicyReference} onChange={(event) => setInternalPolicyReference(event.target.value)} placeholder="Internal document ID or title; do not upload policy text" /></label>
           <label>Next source review date<input type="date" value={nextReviewDate} onChange={(event) => setNextReviewDate(event.target.value)} /></label>
-          <label>Authorized accreditation source reference (optional)<input maxLength={120} value={accreditationSource} onChange={(event) => setAccreditationSource(event.target.value)} placeholder="Customer-provided or licensed reference only" /></label>
+          <label className="source-reference-field">TJC standard / EP citation (code only)<input maxLength={120} value={accreditationSource} onChange={(event) => setAccreditationSource(event.target.value)} placeholder="e.g. APR.01.01.01" /><a className="edition-link" href={jointCommissionEditionUrl} target="_blank" rel="noreferrer">Open Joint Commission Edition <ExternalLink size={12} /></a></label>
           {accreditationSource.trim() && (
             <label className="authorization-confirmation">
               <input
